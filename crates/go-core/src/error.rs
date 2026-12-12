@@ -24,4 +24,7 @@ pub enum CoreError {
 
     #[error("无效的 GTP 坐标：{input:?}")]
     InvalidGtpCoord { input: String },
+
+    #[error("无法识别的围棋规则：{input:?}")]
+    InvalidRules { input: String },
 }
