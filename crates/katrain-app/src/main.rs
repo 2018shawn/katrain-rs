@@ -1,8 +1,17 @@
+mod app;
+mod board_view;
 mod config;
+mod fonts;
+mod layout;
 mod logging;
 
+use app::KatrainApp;
 use config::AppConfig;
 use std::process::ExitCode;
+
+const APP_TITLE: &str = "KaTrain-rs";
+const INITIAL_WINDOW_SIZE: [f32; 2] = [1280.0, 820.0];
+const MIN_WINDOW_SIZE: [f32; 2] = [640.0, 480.0];
 
 fn main() -> ExitCode {
     logging::init_logging();
@@ -18,7 +27,7 @@ fn main() -> ExitCode {
     if loaded.created {
         tracing::info!(
             path = %loaded.path.display(),
-            "未检测到配置文件，已自动生成默认模板，请填写 KataGo 路径后重新运行"
+            "未检测到配置文件，已自动生成默认模板，可在 config.toml 中填写 KataGo 路径"
         );
     } else {
         tracing::info!(
@@ -35,5 +44,23 @@ fn main() -> ExitCode {
         }
     }
 
-    ExitCode::SUCCESS
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_title(APP_TITLE)
+            .with_inner_size(INITIAL_WINDOW_SIZE)
+            .with_min_inner_size(MIN_WINDOW_SIZE),
+        ..Default::default()
+    };
+
+    match eframe::run_native(
+        APP_TITLE,
+        options,
+        Box::new(move |cc| Ok(Box::new(KatrainApp::new(cc, loaded)))),
+    ) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            tracing::error!("启动图形界面失败：{err}");
+            ExitCode::FAILURE
+        }
+    }
 }
