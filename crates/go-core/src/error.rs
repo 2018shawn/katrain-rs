@@ -13,6 +13,12 @@ pub enum CoreError {
     #[error("交叉点已有棋子：({x}, {y})", x = point.x, y = point.y)]
     PointOccupied { point: Point },
 
+    #[error("禁止自杀落子：({x}, {y})", x = point.x, y = point.y)]
+    Suicide { point: Point },
+
+    #[error("违反简单劫规则，不能立即提回：({x}, {y})", x = point.x, y = point.y)]
+    KoViolation { point: Point },
+
     #[error("无效的 SGF 坐标：{input:?}")]
     InvalidSgfCoord { input: String },
 

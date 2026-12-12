@@ -73,9 +73,7 @@ impl Point {
                 input: input.to_string(),
             })? as u8;
 
-        if row_bytes.is_empty()
-            || row_bytes[0] == b'0'
-            || !row_bytes.iter().all(u8::is_ascii_digit)
+        if row_bytes.is_empty() || row_bytes[0] == b'0' || !row_bytes.iter().all(u8::is_ascii_digit)
         {
             return Err(CoreError::InvalidGtpCoord {
                 input: input.to_string(),
@@ -263,7 +261,9 @@ mod tests {
                 Err(CoreError::OutOfBounds { .. })
             ));
         }
-        for bad_gtp in ["", "A", "A0", "A01", "A-1", "A+1", "16", "AA1", " Q16", "pass"] {
+        for bad_gtp in [
+            "", "A", "A0", "A01", "A-1", "A+1", "16", "AA1", " Q16", "pass",
+        ] {
             assert!(matches!(
                 Point::from_gtp(bad_gtp, 19, 19),
                 Err(CoreError::InvalidGtpCoord { .. })

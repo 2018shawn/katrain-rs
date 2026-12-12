@@ -161,8 +161,13 @@ mod tests {
 
     #[test]
     fn rejects_invalid_board_sizes() {
-        for (w, h) in [(0, 19), (19, 0), (0, 0), (MAX_BOARD_SIZE + 1, 19), (19, MAX_BOARD_SIZE + 1)]
-        {
+        for (w, h) in [
+            (0, 19),
+            (19, 0),
+            (0, 0),
+            (MAX_BOARD_SIZE + 1, 19),
+            (19, MAX_BOARD_SIZE + 1),
+        ] {
             assert!(matches!(
                 Board::new(w, h),
                 Err(CoreError::InvalidBoardSize { .. })
