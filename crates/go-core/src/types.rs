@@ -52,6 +52,8 @@ pub struct GameInfo {
     pub player_black: Option<String>,
     pub player_white: Option<String>,
     pub result: Option<String>,
+    /// 生成该棋谱的应用标识（SGF 中的 `AP`）。
+    pub application: Option<String>,
 }
 
 impl Default for GameInfo {
@@ -65,6 +67,7 @@ impl Default for GameInfo {
             player_black: None,
             player_white: None,
             result: None,
+            application: None,
         }
     }
 }

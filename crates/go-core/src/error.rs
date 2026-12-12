@@ -1,3 +1,4 @@
+use crate::tree::NodeId;
 use crate::types::Point;
 use thiserror::Error;
 
@@ -27,4 +28,10 @@ pub enum CoreError {
 
     #[error("无法识别的围棋规则：{input:?}")]
     InvalidRules { input: String },
+
+    #[error("SGF 解析错误（字节偏移 {offset}）：{message}")]
+    InvalidSgf { offset: usize, message: String },
+
+    #[error("棋谱节点不存在或已被删除：NodeId({id})", id = node_id.0)]
+    InvalidNode { node_id: NodeId },
 }
