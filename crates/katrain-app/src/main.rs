@@ -1,9 +1,11 @@
 mod app;
 mod board_view;
 mod config;
+mod engine;
 mod fonts;
 mod layout;
 mod logging;
+mod navigation;
 
 use app::KatrainApp;
 use config::AppConfig;
