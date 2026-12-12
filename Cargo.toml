@@ -1,0 +1,44 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/go-core",
+    "crates/katago-client",
+    "crates/katrain-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+authors = ["Shawn Yang"]
+
+[workspace.dependencies]
+# 内部 crate
+go-core = { path = "crates/go-core" }
+katago-client = { path = "crates/katago-client" }
+
+# 序列化与配置
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+
+# 错误处理与日志
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# 异步运行时（仅 katago-client 使用）
+tokio = { version = "1", features = [
+    "rt-multi-thread",
+    "process",
+    "io-util",
+    "sync",
+    "time",
+    "macros",
+] }
+
+# GUI 与系统对话框（eframe / egui / egui_plot 主次版本必须严格一致）
+eframe = "0.31"
+egui = "0.31"
+egui_plot = "0.31"
+rfd = "0.15"
