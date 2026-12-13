@@ -2,10 +2,10 @@ use crate::error::CoreError;
 use crate::types::{Color, Point};
 use serde::{Deserialize, Serialize};
 
-/// 支持的最大单边路数（与标准单字母 GTP 列坐标 `A..=Z` 跳过 `I` 对齐）。
+/// Maximum supported board dimension (matches single-letter GTP columns `A..=Z`, skipping `I`).
 pub const MAX_BOARD_SIZE: u8 = 25;
 
-/// 校验棋盘宽高是否在 `1..=MAX_BOARD_SIZE` 范围内。
+/// Validate that the board width and height are within `1..=MAX_BOARD_SIZE`.
 pub fn validate_board_size(width: u8, height: u8) -> Result<(), CoreError> {
     if width == 0 || height == 0 || width > MAX_BOARD_SIZE || height > MAX_BOARD_SIZE {
         return Err(CoreError::InvalidBoardSize {
@@ -17,7 +17,7 @@ pub fn validate_board_size(width: u8, height: u8) -> Result<(), CoreError> {
     Ok(())
 }
 
-/// 基于一维扁平 `Vec` 存储的围棋棋盘（行优先：`y * width + x`，左上角为 `(0, 0)`）。
+/// Go board stored in a flat `Vec` in row-major order (`y * width + x`), with `(0, 0)` at the top-left.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Board {
     width: u8,
@@ -26,7 +26,7 @@ pub struct Board {
 }
 
 impl Board {
-    /// 创建指定宽高的空棋盘，支持 9/13/19 路及矩形尺寸。
+    /// Create an empty board with the specified dimensions, including 9x9, 13x13, 19x19, and rectangles.
     pub fn new(width: u8, height: u8) -> Result<Self, CoreError> {
         validate_board_size(width, height)?;
         let len = usize::from(width) * usize::from(height);
@@ -37,7 +37,7 @@ impl Board {
         })
     }
 
-    /// 创建正方形空棋盘。
+    /// Create an empty square board.
     pub fn square(size: u8) -> Result<Self, CoreError> {
         Self::new(size, size)
     }
@@ -62,7 +62,7 @@ impl Board {
         point.x < self.width && point.y < self.height
     }
 
-    /// 将二维坐标转换为一维行优先索引；越界返回 `None`。
+    /// Convert a 2D coordinate to a 1D row-major index; return `None` if out of bounds.
     pub fn index(&self, point: Point) -> Option<usize> {
         if self.in_bounds(point) {
             Some(usize::from(point.y) * usize::from(self.width) + usize::from(point.x))
@@ -71,7 +71,7 @@ impl Board {
         }
     }
 
-    /// 将一维行优先索引还原为二维坐标；越界返回 `None`。
+    /// Convert a 1D row-major index back to a 2D coordinate; return `None` if out of bounds.
     pub fn point_from_index(&self, idx: usize) -> Option<Point> {
         if idx < self.cells.len() {
             let width = usize::from(self.width);
@@ -84,30 +84,30 @@ impl Board {
         }
     }
 
-    /// 读取交叉点状态（`None` 表示空点）。
+    /// Read the state at an intersection (`None` means the point is empty).
     pub fn get(&self, point: Point) -> Result<Option<Color>, CoreError> {
         let idx = self.checked_index(point)?;
         Ok(self.cells[idx])
     }
 
-    /// 直接设置或清空交叉点状态（不做提子与禁手校验）。
+    /// Set or clear an intersection directly (without capture or legality checks).
     pub fn set(&mut self, point: Point, stone: Option<Color>) -> Result<(), CoreError> {
         let idx = self.checked_index(point)?;
         self.cells[idx] = stone;
         Ok(())
     }
 
-    /// 清空棋盘上所有棋子，保留尺寸。
+    /// Clear all stones while preserving the board dimensions.
     pub fn clear(&mut self) {
         self.cells.fill(None);
     }
 
-    /// 返回底层一维只读切片（行优先排列）。
+    /// Return the underlying read-only slice in row-major order.
     pub fn cells(&self) -> &[Option<Color>] {
         &self.cells
     }
 
-    /// 返回指定点在棋盘内的上下左右邻接点（越界返回空迭代器）。
+    /// Return the in-bounds orthogonal neighbors of a point (out-of-bounds points yield an empty iterator).
     pub fn neighbors(&self, point: Point) -> impl Iterator<Item = Point> + use<> {
         let w = self.width;
         let h = self.height;

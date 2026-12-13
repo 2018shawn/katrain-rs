@@ -8,9 +8,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-/// 同步线程驱动 `EngineClient` 连接本地真实 KataGo Analysis Engine 的冒烟测试。
+/// Smoke test that drives `EngineClient` from a synchronous thread and connects to a local KataGo Analysis Engine.
 ///
-/// 运行命令：
+/// Run with:
 /// ```bash
 /// KATAGO_BIN=/path/to/katago \
 /// KATAGO_MODEL=/path/to/model.bin.gz \
@@ -18,11 +18,13 @@ use std::time::Duration;
 /// cargo test -p katago-client --test client_smoke -- --ignored --nocapture
 /// ```
 #[test]
-#[ignore = "需要本地安装 KataGo 二进制、权重与 analysis.cfg"]
+#[ignore = "Requires a local KataGo binary, model weights, and analysis.cfg"]
 fn client_connects_analyzes_empty_board_and_shuts_down() {
-    let bin = std::env::var_os("KATAGO_BIN").expect("请设置环境变量 KATAGO_BIN");
-    let model = std::env::var_os("KATAGO_MODEL").expect("请设置环境变量 KATAGO_MODEL");
-    let config = std::env::var_os("KATAGO_CONFIG").expect("请设置环境变量 KATAGO_CONFIG");
+    let bin = std::env::var_os("KATAGO_BIN").expect("Set the KATAGO_BIN environment variable");
+    let model =
+        std::env::var_os("KATAGO_MODEL").expect("Set the KATAGO_MODEL environment variable");
+    let config =
+        std::env::var_os("KATAGO_CONFIG").expect("Set the KATAGO_CONFIG environment variable");
 
     let launch = KataGoLaunchConfig::new(
         PathBuf::from(bin),
@@ -36,14 +38,14 @@ fn client_connects_analyzes_empty_board_and_shuts_down() {
     let client = EngineClient::spawn_with_notifier(client_cfg, move || {
         wakeups_clone.fetch_add(1, Ordering::SeqCst);
     })
-    .expect("启动 EngineClient 失败");
+    .expect("Failed to start EngineClient");
 
     match client
         .recv_timeout(Duration::from_secs(60))
-        .expect("等待 Ready 超时")
+        .expect("Timed out waiting for Ready")
     {
         EngineEvent::Ready => {}
-        other => panic!("期望首个事件为 Ready，实际：{other:?}"),
+        other => panic!("Expected Ready as the first event, got: {other:?}"),
     }
 
     client
@@ -59,16 +61,16 @@ fn client_connects_analyzes_empty_board_and_shuts_down() {
             max_visits: Some(50),
             include_ownership: false,
         })
-        .expect("提交分析请求失败");
+        .expect("Failed to submit analysis request");
 
     let final_update = loop {
         match client
             .recv_timeout(Duration::from_secs(60))
-            .expect("等待分析结果超时")
+            .expect("Timed out waiting for analysis result")
         {
             EngineEvent::Update(update) if !update.is_during_search => break update,
             EngineEvent::Update(_) => continue,
-            other => panic!("分析过程中收到异常事件：{other:?}"),
+            other => panic!("Received unexpected event during analysis: {other:?}"),
         }
     };
 
@@ -78,11 +80,11 @@ fn client_connects_analyzes_empty_board_and_shuts_down() {
 
     client
         .send(EngineCommand::Shutdown)
-        .expect("发送 Shutdown 失败");
+        .expect("Failed to send Shutdown");
     assert_eq!(
         client
             .recv_timeout(Duration::from_secs(10))
-            .expect("等待 Exited 超时"),
+            .expect("Timed out waiting for Exited"),
         EngineEvent::Exited { code: Some(0) }
     );
     assert!(wakeups.load(Ordering::SeqCst) >= 3);

@@ -1,10 +1,10 @@
 use egui::{Rect, Vec2};
 
-/// 顶部工具栏固定高度（逻辑像素）。
+/// Fixed top-toolbar height in logical pixels.
 pub(crate) const TOP_BAR_HEIGHT: f32 = 38.0;
-/// 底部状态栏固定高度（逻辑像素）。
+/// Fixed bottom status-bar height in logical pixels.
 pub(crate) const STATUS_BAR_HEIGHT: f32 = 26.0;
-/// 棋盘容器四周保留的最小外边距（逻辑像素）。
+/// Minimum board-container margin on each side in logical pixels.
 pub(crate) const BOARD_OUTER_PADDING: f32 = 20.0;
 
 const WIDE_LAYOUT_MIN_WIDTH: f32 = 860.0;
@@ -20,25 +20,25 @@ const BOTTOM_PANEL_DEFAULT_RATIO: f32 = 0.32;
 const BOTTOM_PANEL_FALLBACK_RATIO: f32 = 0.35;
 const BOTTOM_PANEL_MAX_HEIGHT: f32 = 340.0;
 
-/// 主窗口响应断点模式。
+/// Main-window responsive breakpoint mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LayoutMode {
-    /// 宽屏/横屏：左棋盘、右信息侧栏。
+    /// Wide / landscape: board on the left and information sidebar on the right.
     Wide,
-    /// 窄屏/竖屏：上棋盘、下信息面板。
+    /// Narrow / portrait: board above and information panel below.
     Compact,
 }
 
 impl LayoutMode {
     pub(crate) const fn label(self) -> &'static str {
         match self {
-            Self::Wide => "宽屏布局",
-            Self::Compact => "紧凑布局",
+            Self::Wide => "Wide layout",
+            Self::Compact => "Compact layout",
         }
     }
 }
 
-/// 侧栏或底栏的尺寸约束（始终保证 `panel_min <= panel_default <= panel_max`）。
+/// Size constraints for the sidebar or bottom panel (always satisfy `panel_min <= panel_default <= panel_max`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct LayoutMetrics {
     pub(crate) mode: LayoutMode,
@@ -47,7 +47,7 @@ pub(crate) struct LayoutMetrics {
     pub(crate) panel_max: f32,
 }
 
-/// 根据扣除顶栏与底栏后的可用窗口尺寸计算响应布局参数。
+/// Calculate responsive layout metrics from the available window size after subtracting the top and bottom bars.
 pub(crate) fn compute_layout(available: Vec2) -> LayoutMetrics {
     let width = sanitize_non_negative(available.x);
     let height = sanitize_non_negative(available.y);
@@ -76,9 +76,9 @@ pub(crate) fn compute_layout(available: Vec2) -> LayoutMetrics {
     }
 }
 
-/// 在 `container` 内按 `board_x : board_y` 计算居中且不越界的棋盘绘制矩形。
+/// Calculate a centered board rectangle within `container`, preserving the `board_x : board_y` ratio without overflow.
 ///
-/// 正方形棋盘（9/13/19 路）严格保持 `1:1`，矩形棋盘按行列比例缩放。
+/// Keep square boards (9x9 / 13x13 / 19x19) at `1:1`; scale rectangular boards according to their dimensions.
 pub(crate) fn fit_board_rect(container: Rect, board_x: u8, board_y: u8, padding: f32) -> Rect {
     let pad = sanitize_non_negative(padding);
     let avail_w = sanitize_non_negative(container.width() - pad * 2.0);
@@ -132,7 +132,7 @@ mod tests {
         assert!(narrow.panel_min <= narrow.panel_default);
         assert!(narrow.panel_default <= narrow.panel_max);
 
-        // 即使宽度达标，竖屏比例仍切换到底部面板以保留更大棋盘面积
+        // Use the bottom panel in portrait mode even when the width threshold is met, preserving more space for the board.
         let portrait = compute_layout(Vec2::new(900.0, 1200.0));
         assert_eq!(portrait.mode, LayoutMode::Compact);
         assert!(portrait.panel_default <= BOTTOM_PANEL_MAX_HEIGHT);

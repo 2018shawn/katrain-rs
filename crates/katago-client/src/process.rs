@@ -10,26 +10,26 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::task::JoinHandle;
 
-/// 关闭 `stdin` 后等待 KataGo 自行退出的默认超时时间。
+/// Default timeout for KataGo to exit after stdin is closed.
 pub const DEFAULT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// 子进程退出后等待后台 `stderr` 日志任务排空的上限时间。
+/// Maximum time to wait for the background `stderr` logging task to drain after the child exits.
 const STDERR_DRAIN_TIMEOUT: Duration = Duration::from_millis(500);
 
-/// 内存中保留的最近 `stderr` 行数，用于启动失败或超时排查。
+/// Number of recent `stderr` lines retained in memory for diagnosing startup failures and timeouts.
 const DEFAULT_STDERR_RING_CAPACITY: usize = 64;
 
-/// 单行 `stderr` 截断阈值，防止异常无换行输出耗尽内存。
+/// Maximum retained size of a single `stderr` line, preventing unbounded memory use if output has no line breaks.
 const MAX_STDERR_LINE_BYTES: usize = 8 * 1024;
 
-/// 供 `client` 异步读写双任务使用的 crate 内部管道拆分结果。
+/// Crate-internal split pipes used by the asynchronous reader and writer tasks in `client`.
 pub(crate) struct ProcessParts {
     pub(crate) stdin: ChildStdin,
     pub(crate) stdout: BufReader<ChildStdout>,
     pub(crate) controller: ProcessController,
 }
 
-/// 与 `stdin` / `stdout` 解耦后的子进程生命周期控制器（仅 crate 内部可见）。
+/// Child-process lifecycle controller decoupled from `stdin` / `stdout` (crate-internal only).
 pub(crate) struct ProcessController {
     child: Child,
     stderr_task: Option<JoinHandle<()>>,
@@ -38,12 +38,12 @@ pub(crate) struct ProcessController {
 }
 
 impl ProcessController {
-    /// 等待子进程在超时窗口内退出（超时后强杀并回收），随后排空 `stderr` 并返回日志快照。
+    /// Wait for the child to exit within the timeout (force-kill and reap it on timeout), then drain `stderr` and return a log snapshot.
     pub(crate) async fn shutdown(mut self) -> (Result<Option<i32>, ClientError>, Vec<String>) {
         let result = wait_or_kill_child(&mut self.child, self.shutdown_timeout).await;
         finish_stderr_task(&mut self.stderr_task).await;
         if let Ok(code) = result {
-            tracing::info!(exit_code = ?code, "KataGo 进程已退出");
+            tracing::info!(exit_code = ?code, "KataGo process exited");
         }
         let stderr_snapshot = snapshot_stderr(&self.recent_stderr);
         (result, stderr_snapshot)
@@ -55,11 +55,11 @@ impl Drop for ProcessController {
         if let Some(handle) = self.stderr_task.take() {
             handle.abort();
         }
-        // `kill_on_drop(true)` 会在 `self.child` 释放时触发子进程终止信号。
+        // `kill_on_drop(true)` terminates the child when `self.child` is dropped.
     }
 }
 
-/// 启动 `katago analysis` 子进程所需的最小参数集合。
+/// Minimum arguments required to start a `katago analysis` child process.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KataGoLaunchConfig {
     pub katago_path: PathBuf,
@@ -94,7 +94,7 @@ impl KataGoLaunchConfig {
         self
     }
 
-    /// 构造透传给 `katago` 可执行文件的参数列表（保留非 UTF-8 路径）。
+    /// Build the arguments passed to the `katago` executable (preserving non-UTF-8 paths).
     pub fn build_args(&self) -> Vec<OsString> {
         let mut args = Vec::with_capacity(5 + self.extra_args.len());
         args.push(OsString::from("analysis"));
@@ -106,7 +106,7 @@ impl KataGoLaunchConfig {
         args
     }
 
-    /// 校验启动路径非空且有效；允许 `katago_path` 为位于 `PATH` 中的裸命令名。
+    /// Validate that the launch path is non-empty and valid; `katago_path` may be a bare command name found in `PATH`.
     pub fn validate(&self) -> Result<(), ClientError> {
         validate_executable_path(&self.katago_path)?;
         validate_required_file("model_path", &self.model_path)?;
@@ -115,7 +115,7 @@ impl KataGoLaunchConfig {
     }
 }
 
-/// KataGo Analysis Engine 子进程句柄，封装私有管道与 `stderr` 异步消费任务。
+/// KataGo Analysis Engine child-process handle, encapsulating private pipes and the async `stderr` consumer task.
 pub struct KataGoProcess {
     child: Option<Child>,
     stdin: Option<ChildStdin>,
@@ -126,8 +126,8 @@ pub struct KataGoProcess {
 }
 
 impl KataGoProcess {
-    /// 校验配置并启动 `katago analysis` 子进程。
-    /// 必须在存活的 Tokio 运行时上下文内调用。
+    /// Validate the configuration and start a `katago analysis` child process.
+    /// Must be called from within a running Tokio runtime.
     pub fn spawn(config: &KataGoLaunchConfig) -> Result<Self, ClientError> {
         config.validate()?;
 
@@ -139,7 +139,7 @@ impl KataGoProcess {
             model = %config.model_path.display(),
             config = %config.config_path.display(),
             extra_args = ?config.extra_args,
-            "正在启动 KataGo Analysis Engine"
+            "Starting KataGo Analysis Engine"
         );
 
         Self::spawn_command(command, &config.katago_path, config.shutdown_timeout)
@@ -218,32 +218,32 @@ impl KataGoProcess {
         })
     }
 
-    /// 返回当前存活子进程的 OS PID；若已被回收则返回 `None`。
+    /// Return the OS PID of the current child process, or `None` if it has been reaped.
     pub fn id(&self) -> Option<u32> {
         self.child.as_ref().and_then(Child::id)
     }
 
-    /// 非阻塞轮询子进程是否已退出。
+    /// Poll whether the child process has exited without blocking.
     pub fn try_wait(&mut self) -> Result<Option<ExitStatus>, ClientError> {
         let child = self.child.as_mut().ok_or(ClientError::ProcessClosed)?;
         child.try_wait().map_err(|source| ClientError::Io {
-            context: "查询 KataGo 进程退出状态",
+            context: "query KataGo process exit status",
             source,
         })
     }
 
-    /// 返回近期缓存的 `stderr` 日志快照（最多 64 行）。
+    /// Return a snapshot of recent cached `stderr` logs (up to 64 lines).
     pub fn recent_stderr(&self) -> Vec<String> {
         snapshot_stderr(&self.recent_stderr)
     }
 
-    /// 向 KataGo `stdin` 发送单行 JSON-lines 负载并立即刷新。
+    /// Send a single-line JSON-lines payload to KataGo `stdin` and flush immediately.
     pub async fn write_line(&mut self, line: &str) -> Result<(), ClientError> {
         let stdin = self.stdin.as_mut().ok_or(ClientError::ProcessClosed)?;
         write_stdin_line(stdin, line).await
     }
 
-    /// 从 KataGo `stdout` 读取一行（去除末尾 `\r\n` 或 `\n`）；返回 `Ok(None)` 表示已到 EOF。
+    /// Read one line from KataGo `stdout` (removing trailing `\r\n` or `\n`); `Ok(None)` indicates EOF.
     pub async fn read_stdout_line(&mut self) -> Result<Option<String>, ClientError> {
         let stdout = self.stdout.as_mut().ok_or(ClientError::ProcessClosed)?;
         let mut line = String::new();
@@ -251,7 +251,7 @@ impl KataGoProcess {
             .read_line(&mut line)
             .await
             .map_err(|source| ClientError::Io {
-                context: "读取 KataGo stdout 行",
+                context: "read a line from KataGo stdout",
                 source,
             })?;
         if bytes == 0 {
@@ -266,13 +266,13 @@ impl KataGoProcess {
         Ok(Some(line))
     }
 
-    /// 先关闭 `stdin` 请求优雅退出；超时后强制终止并等待状态回收。
+    /// Close `stdin` to request a graceful exit; force-terminate on timeout and wait for the process to be reaped.
     pub async fn shutdown(mut self) -> Result<Option<i32>, ClientError> {
         drop(self.stdin.take());
         let mut child = self.child.take().ok_or(ClientError::ProcessClosed)?;
         let code = wait_or_kill_child(&mut child, self.shutdown_timeout).await?;
         finish_stderr_task(&mut self.stderr_task).await;
-        tracing::info!(exit_code = ?code, "KataGo 进程已退出");
+        tracing::info!(exit_code = ?code, "KataGo process exited");
         Ok(code)
     }
 }
@@ -283,7 +283,7 @@ impl Drop for KataGoProcess {
         if let Some(handle) = self.stderr_task.take() {
             handle.abort();
         }
-        // `kill_on_drop(true)` 会在 `self.child` 释放时触发子进程终止信号。
+        // `kill_on_drop(true)` terminates the child when `self.child` is dropped.
     }
 }
 
@@ -293,25 +293,25 @@ pub(crate) async fn write_stdin_line(
 ) -> Result<(), ClientError> {
     if line.contains('\n') || line.contains('\r') {
         return Err(ClientError::InvalidRequest {
-            reason: "JSON-lines 请求内容不能包含换行符".to_string(),
+            reason: "JSON-lines request must not contain line breaks".to_string(),
         });
     }
     stdin
         .write_all(line.as_bytes())
         .await
         .map_err(|source| ClientError::Io {
-            context: "写入 KataGo stdin 载荷",
+            context: "write payload to KataGo stdin",
             source,
         })?;
     stdin
         .write_all(b"\n")
         .await
         .map_err(|source| ClientError::Io {
-            context: "写入 KataGo stdin 换行符",
+            context: "write newline to KataGo stdin",
             source,
         })?;
     stdin.flush().await.map_err(|source| ClientError::Io {
-        context: "刷新 KataGo stdin 缓冲",
+        context: "flush KataGo stdin buffer",
         source,
     })
 }
@@ -322,20 +322,20 @@ async fn wait_or_kill_child(
 ) -> Result<Option<i32>, ClientError> {
     let status = match tokio::time::timeout(shutdown_timeout, child.wait()).await {
         Ok(result) => result.map_err(|source| ClientError::Io {
-            context: "等待 KataGo 进程退出",
+            context: "wait for KataGo process to exit",
             source,
         })?,
         Err(_) => {
             tracing::warn!(
                 timeout_ms = %shutdown_timeout.as_millis(),
-                "KataGo 未在超时时间内响应 EOF，执行强制终止"
+                "KataGo did not exit after EOF within the timeout; forcing termination"
             );
             child.kill().await.map_err(|source| ClientError::Io {
-                context: "强制终止 KataGo 进程",
+                context: "force-terminate KataGo process",
                 source,
             })?;
             child.wait().await.map_err(|source| ClientError::Io {
-                context: "回收已终止的 KataGo 进程状态",
+                context: "reap terminated KataGo process",
                 source,
             })?
         }
@@ -364,7 +364,7 @@ fn snapshot_stderr(ring: &StdMutex<VecDeque<String>>) -> Vec<String> {
 fn validate_executable_path(path: &Path) -> Result<(), ClientError> {
     if path.as_os_str().is_empty() {
         return Err(ClientError::InvalidLaunchConfig {
-            reason: "katago_path 不能为空".to_string(),
+            reason: "katago_path must not be empty".to_string(),
         });
     }
     let mut components = path.components();
@@ -372,7 +372,10 @@ fn validate_executable_path(path: &Path) -> Result<(), ClientError> {
         matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none();
     if !is_bare_name && !path.is_file() {
         return Err(ClientError::InvalidLaunchConfig {
-            reason: format!("katago_path 不存在或不是文件：{}", path.display()),
+            reason: format!(
+                "katago_path does not exist or is not a file: {}",
+                path.display()
+            ),
         });
     }
     Ok(())
@@ -381,12 +384,15 @@ fn validate_executable_path(path: &Path) -> Result<(), ClientError> {
 fn validate_required_file(field: &str, path: &Path) -> Result<(), ClientError> {
     if path.as_os_str().is_empty() {
         return Err(ClientError::InvalidLaunchConfig {
-            reason: format!("{field} 不能为空"),
+            reason: format!("{field} must not be empty"),
         });
     }
     if !path.is_file() {
         return Err(ClientError::InvalidLaunchConfig {
-            reason: format!("{field} 不存在或不是文件：{}", path.display()),
+            reason: format!(
+                "{field} does not exist or is not a file: {}",
+                path.display()
+            ),
         });
     }
     Ok(())
@@ -404,7 +410,7 @@ async fn drain_stderr(stderr: ChildStderr, ring: Arc<StdMutex<VecDeque<String>>>
             }
             Ok(None) => break,
             Err(err) => {
-                tracing::warn!(target: "katago_client::stderr", "读取 KataGo stderr 失败：{err}");
+                tracing::warn!(target: "katago_client::stderr", "Failed to read KataGo stderr: {err}");
                 break;
             }
         }
@@ -661,7 +667,7 @@ mod tests {
 
         let line = tokio::time::timeout(Duration::from_secs(10), proc.read_stdout_line())
             .await
-            .expect("读取 stdout 超时，疑似 stderr 管道阻塞")
+            .expect("Timed out reading stdout; the stderr pipe may be blocked")
             .unwrap();
         assert_eq!(line.as_deref(), Some("done"));
         assert_eq!(proc.shutdown().await.unwrap(), Some(0));
@@ -714,6 +720,6 @@ mod tests {
         .await
         .unwrap_or(false);
 
-        assert!(exited, "drop 后子进程 {pid} 仍在运行");
+        assert!(exited, "Child process {pid} is still running after drop");
     }
 }

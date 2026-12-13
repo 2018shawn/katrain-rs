@@ -78,44 +78,53 @@ impl CorpusReport {
 fn verify_tree_structure(tree: &GameTree) -> Result<usize, String> {
     let root_id = tree.root();
     let Some(root) = tree.get(root_id) else {
-        return Err(format!("根节点 NodeId({}) 缺失或已删除", root_id.0));
+        return Err(format!(
+            "Root node NodeId({}) is missing or deleted",
+            root_id.0
+        ));
     };
     if root.parent.is_some() {
-        return Err(format!("根节点包含非法 parent={:?}", root.parent));
+        return Err(format!(
+            "Root node has an invalid parent: {:?}",
+            root.parent
+        ));
     }
     if root.depth != 0 {
-        return Err(format!("根节点 depth 应为 0，实际为 {}", root.depth));
+        return Err(format!("Root node depth should be 0, got {}", root.depth));
     }
 
     let mut visited = HashSet::new();
     let mut stack = vec![root_id];
     while let Some(node_id) = stack.pop() {
         if !visited.insert(node_id) {
-            return Err(format!("检测到环或重复引用：NodeId({})", node_id.0));
+            return Err(format!(
+                "Cycle or duplicate reference detected: NodeId({})",
+                node_id.0
+            ));
         }
         let Some(node) = tree.get(node_id) else {
-            return Err(format!("节点 NodeId({}) 不可访问", node_id.0));
+            return Err(format!("Node NodeId({}) is inaccessible", node_id.0));
         };
         let expected_child_depth = node
             .depth
             .checked_add(1)
-            .ok_or_else(|| format!("节点 NodeId({}) 深度溢出", node_id.0))?;
+            .ok_or_else(|| format!("Depth overflow at node NodeId({})", node_id.0))?;
         for &child_id in node.children.iter().rev() {
             let Some(child) = tree.get(child_id) else {
                 return Err(format!(
-                    "NodeId({}) 引用了无效子节点 NodeId({})",
+                    "NodeId({}) references invalid child NodeId({})",
                     node_id.0, child_id.0
                 ));
             };
             if child.parent != Some(node_id) {
                 return Err(format!(
-                    "NodeId({}) 的 parent 为 {:?}，期望 Some(NodeId({}))",
+                    "NodeId({}) has parent {:?}, expected Some(NodeId({}))",
                     child_id.0, child.parent, node_id.0
                 ));
             }
             if child.depth != expected_child_depth {
                 return Err(format!(
-                    "NodeId({}) 的 depth 为 {}，期望 {expected_child_depth}",
+                    "NodeId({}) has depth {}, expected {expected_child_depth}",
                     child_id.0, child.depth
                 ));
             }
@@ -142,7 +151,7 @@ fn verify_mainline_and_variation_replays(tree: &GameTree) -> (Option<String>, Op
     let format_err = |leaf_id: NodeId, err: go_core::CoreError| {
         let depth = tree.get(leaf_id).map_or(0, |node| node.depth);
         format!(
-            "叶子节点 NodeId({}) (depth={depth}) 重放失败：{err}",
+            "Failed to replay leaf node NodeId({}) (depth={depth}): {err}",
             leaf_id.0
         )
     };
@@ -168,7 +177,7 @@ fn verify_mainline_and_variation_replays(tree: &GameTree) -> (Option<String>, Op
 fn check_trees_equivalent(left: &GameTree, right: &GameTree) -> Result<(), String> {
     if left.info != right.info {
         return Err(format!(
-            "GameInfo 不一致：left={:?}, right={:?}",
+            "GameInfo mismatch: left={:?}, right={:?}",
             left.info, right.info
         ));
     }
@@ -176,10 +185,10 @@ fn check_trees_equivalent(left: &GameTree, right: &GameTree) -> Result<(), Strin
     while let Some((lid, rid)) = stack.pop() {
         let ln = left
             .get(lid)
-            .ok_or_else(|| format!("原树缺少节点 NodeId({})", lid.0))?;
+            .ok_or_else(|| format!("Original tree is missing node NodeId({})", lid.0))?;
         let rn = right
             .get(rid)
-            .ok_or_else(|| format!("往返树缺少节点 NodeId({})", rid.0))?;
+            .ok_or_else(|| format!("Round-trip tree is missing node NodeId({})", rid.0))?;
         if ln.play != rn.play
             || ln.setup_black != rn.setup_black
             || ln.setup_white != rn.setup_white
@@ -189,7 +198,7 @@ fn check_trees_equivalent(left: &GameTree, right: &GameTree) -> Result<(), Strin
             || ln.children.len() != rn.children.len()
         {
             return Err(format!(
-                "节点内容不一致（orig=NodeId({}), reparsed=NodeId({})）",
+                "Node content mismatch (orig=NodeId({}), reparsed=NodeId({}))",
                 lid.0, rid.0
             ));
         }
@@ -219,12 +228,14 @@ fn collect_leaf_ids(tree: &GameTree) -> Vec<NodeId> {
 }
 
 fn verify_export_roundtrip(tree: &GameTree) -> Result<GameTree, String> {
-    let first_export = export_sgf(tree).map_err(|err| format!("首次导出失败：{err}"))?;
-    let reparsed = parse_sgf(&first_export).map_err(|err| format!("导出后重解析失败：{err}"))?;
+    let first_export = export_sgf(tree).map_err(|err| format!("First SGF export failed: {err}"))?;
+    let reparsed =
+        parse_sgf(&first_export).map_err(|err| format!("Failed to reparse exported SGF: {err}"))?;
     check_trees_equivalent(tree, &reparsed)?;
-    let second_export = export_sgf(&reparsed).map_err(|err| format!("二次导出失败：{err}"))?;
+    let second_export =
+        export_sgf(&reparsed).map_err(|err| format!("Second SGF export failed: {err}"))?;
     if first_export != second_export {
-        return Err("二次导出结果不幂等".to_string());
+        return Err("Second export is not idempotent".to_string());
     }
     Ok(reparsed)
 }
@@ -234,7 +245,7 @@ fn inspect_sgf_text(label: &str, content: &str) -> FileOutcome {
     let trees = match parse_sgf_collection(content) {
         Ok(trees) if !trees.is_empty() => trees,
         Ok(_) => {
-            outcome.parse_error = Some(format!("{label}: 解析返回空集合"));
+            outcome.parse_error = Some(format!("{label}: parser returned an empty collection"));
             return outcome;
         }
         Err(err) => {
@@ -276,15 +287,15 @@ fn collect_sgf_files(root: &Path) -> Result<Vec<PathBuf>, String> {
     let mut stack = vec![root.to_path_buf()];
 
     while let Some(dir) = stack.pop() {
-        let entries =
-            fs::read_dir(&dir).map_err(|err| format!("读取目录 {} 失败：{err}", dir.display()))?;
+        let entries = fs::read_dir(&dir)
+            .map_err(|err| format!("Failed to read directory {}: {err}", dir.display()))?;
         for entry_res in entries {
-            let entry =
-                entry_res.map_err(|err| format!("遍历目录 {} 失败：{err}", dir.display()))?;
+            let entry = entry_res
+                .map_err(|err| format!("Failed to iterate directory {}: {err}", dir.display()))?;
             let path = entry.path();
             let file_type = entry
                 .file_type()
-                .map_err(|err| format!("读取文件类型 {} 失败：{err}", path.display()))?;
+                .map_err(|err| format!("Failed to read file type for {}: {err}", path.display()))?;
             if file_type.is_dir() {
                 stack.push(path);
             } else if file_type.is_file()
@@ -308,7 +319,7 @@ fn panic_payload_to_string(payload: Box<dyn std::any::Any + Send>) -> String {
     } else if let Some(msg) = payload.downcast_ref::<String>() {
         msg.clone()
     } else {
-        "未知 panic 载荷".to_string()
+        "Unknown panic payload".to_string()
     }
 }
 
@@ -317,7 +328,7 @@ fn print_bucket(title: &str, items: &[String]) {
         return;
     }
     eprintln!(
-        "\n[{title}] 共 {} 项（展示前 {} 项）：",
+        "\n[{title}] {} items (showing the first {}):",
         items.len(),
         items.len().min(MAX_REPORTED_PER_BUCKET)
     );
@@ -428,19 +439,29 @@ fn builtin_cases() -> Vec<BuiltinCase> {
 fn builtin_real_world_sgf_corpus_roundtrips_and_replays() {
     for case in builtin_cases() {
         let trees = parse_sgf_collection(case.sgf)
-            .unwrap_or_else(|err| panic!("样例 {} 解析失败：{err}", case.name));
+            .unwrap_or_else(|err| panic!("Failed to parse sample {}: {err}", case.name));
         assert_eq!(
             trees.len(),
             case.expected_games,
-            "样例 {} 棋谱数量不符",
+            "Unexpected game count for sample {}",
             case.name
         );
 
         for (idx, tree) in trees.iter().enumerate() {
-            verify_tree_structure(tree)
-                .unwrap_or_else(|err| panic!("样例 {}#{} 结构非法：{err}", case.name, idx + 1));
-            let reparsed = verify_export_roundtrip(tree)
-                .unwrap_or_else(|err| panic!("样例 {}#{} 往返失败：{err}", case.name, idx + 1));
+            verify_tree_structure(tree).unwrap_or_else(|err| {
+                panic!(
+                    "Invalid structure in sample {}#{}: {err}",
+                    case.name,
+                    idx + 1
+                )
+            });
+            let reparsed = verify_export_roundtrip(tree).unwrap_or_else(|err| {
+                panic!(
+                    "Round trip failed for sample {}#{}: {err}",
+                    case.name,
+                    idx + 1
+                )
+            });
 
             let orig_leaves = collect_leaf_ids(tree);
             let repr_leaves = collect_leaf_ids(&reparsed);
@@ -448,24 +469,24 @@ fn builtin_real_world_sgf_corpus_roundtrips_and_replays() {
             for (orig_leaf, repr_leaf) in orig_leaves.into_iter().zip(repr_leaves) {
                 let orig_pos = replay_position(tree, orig_leaf).unwrap_or_else(|err| {
                     panic!(
-                        "样例 {}#{} 原树叶子 NodeId({}) 重放失败：{err}",
+                        "Failed to replay original-tree leaf NodeId({}) in sample {}#{}: {err}",
+                        orig_leaf.0,
                         case.name,
-                        idx + 1,
-                        orig_leaf.0
+                        idx + 1
                     )
                 });
                 let repr_pos = replay_position(&reparsed, repr_leaf).unwrap_or_else(|err| {
                     panic!(
-                        "样例 {}#{} 往返树叶子 NodeId({}) 重放失败：{err}",
+                        "Failed to replay round-trip-tree leaf NodeId({}) in sample {}#{}: {err}",
+                        repr_leaf.0,
                         case.name,
-                        idx + 1,
-                        repr_leaf.0
+                        idx + 1
                     )
                 });
                 assert_eq!(
                     orig_pos,
                     repr_pos,
-                    "样例 {}#{} 往返后叶子局面不一致",
+                    "Leaf position differs after round trip for sample {}#{}",
                     case.name,
                     idx + 1
                 );
@@ -481,7 +502,7 @@ fn builtin_dialect_semantics_match_expectations() {
         cases
             .iter()
             .find(|case| case.name == name)
-            .unwrap_or_else(|| panic!("缺少样例 {name}"))
+            .unwrap_or_else(|| panic!("Missing sample {name}"))
             .sgf
     };
 
@@ -561,13 +582,17 @@ fn malformed_and_corrupted_sgfs_return_errors_without_panicking() {
 
     for sample in samples {
         let outcome = panic::catch_unwind(AssertUnwindSafe(|| parse_sgf_collection(sample)));
-        let parsed = outcome.unwrap_or_else(|_| panic!("畸形输入触发 panic：{sample:?}"));
-        assert!(parsed.is_err(), "畸形输入意外解析成功：{sample:?}");
+        let parsed =
+            outcome.unwrap_or_else(|_| panic!("Malformed input caused a panic: {sample:?}"));
+        assert!(
+            parsed.is_err(),
+            "Malformed input unexpectedly parsed successfully: {sample:?}"
+        );
     }
 }
 
 #[test]
-#[ignore = "需提供真实 SGF 目录（设置 KATRAIN_SGF_CORPUS_DIR 或放入 crates/go-core/tests/fixtures/real）"]
+#[ignore = "Requires a real SGF directory (set KATRAIN_SGF_CORPUS_DIR or add files under crates/go-core/tests/fixtures/real)"]
 fn batch_regression_on_real_sgf_corpus() {
     let corpus_dir = std::env::var_os("KATRAIN_SGF_CORPUS_DIR")
         .map(PathBuf::from)
@@ -575,14 +600,14 @@ fn batch_regression_on_real_sgf_corpus() {
 
     assert!(
         corpus_dir.is_dir(),
-        "未找到真实棋谱目录：{}（请创建该目录并放入 .sgf 文件，或通过 KATRAIN_SGF_CORPUS_DIR 指定路径）",
+        "Real SGF directory not found: {} (create it and add .sgf files, or set KATRAIN_SGF_CORPUS_DIR)",
         corpus_dir.display()
     );
 
     let files = collect_sgf_files(&corpus_dir).unwrap_or_else(|err| panic!("{err}"));
     assert!(
         !files.is_empty(),
-        "目录 {} 下未发现任何 .sgf 文件",
+        "No .sgf files found in directory {}",
         corpus_dir.display()
     );
 
@@ -604,7 +629,7 @@ fn batch_regression_on_real_sgf_corpus() {
             Ok(content) => content,
             Err(err) => {
                 report.non_utf8.push(format!(
-                    "{} (非法 UTF-8 起始字节偏移 {})",
+                    "{} (invalid UTF-8 at byte offset {})",
                     path.display(),
                     err.utf8_error().valid_up_to()
                 ));
@@ -623,7 +648,7 @@ fn batch_regression_on_real_sgf_corpus() {
     }
 
     eprintln!(
-        "=== SGF 批量回归报告 ({}) ===\n文件: {}（UTF-8: {}，非 UTF-8: {}） | 棋谱: {} | 节点: {} | 耗时: {:.2?}",
+        "=== SGF Batch Regression Report ({}) ===\nFiles: {} (UTF-8: {}, non-UTF-8: {}) | Games: {} | Nodes: {} | Elapsed: {:.2?}",
         corpus_dir.display(),
         report.total_files,
         report.utf8_files,
@@ -632,26 +657,29 @@ fn batch_regression_on_real_sgf_corpus() {
         report.total_nodes,
         started.elapsed(),
     );
-    eprintln!("规则与贴目分布: {:?}", report.komi_counts);
+    eprintln!("Rules and komi distribution: {:?}", report.komi_counts);
 
     print_bucket("PANIC", &report.panics);
-    print_bucket("IO 错误", &report.io_errors);
-    print_bucket("非 UTF-8 编码", &report.non_utf8);
-    print_bucket("解析失败", &report.parse_errors);
-    print_bucket("树结构异常", &report.structure_errors);
-    print_bucket("导出往返不一致", &report.roundtrip_errors);
+    print_bucket("I/O errors", &report.io_errors);
+    print_bucket("Non-UTF-8 encoding", &report.non_utf8);
+    print_bucket("Parse failures", &report.parse_errors);
+    print_bucket("Tree structure errors", &report.structure_errors);
+    print_bucket("Export round-trip mismatches", &report.roundtrip_errors);
 
     let strict_variations = std::env::var_os("KATRAIN_SGF_STRICT_VARIATIONS")
         .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-    print_bucket("主线局面重放失败", &report.mainline_replay_errors);
     print_bucket(
-        "变化图局面重放失败（默认仅告警，设 KATRAIN_SGF_STRICT_VARIATIONS=1 视为失败）",
+        "Main-line position replay failures",
+        &report.mainline_replay_errors,
+    );
+    print_bucket(
+        "Variation position replay failures (warnings by default; set KATRAIN_SGF_STRICT_VARIATIONS=1 to fail)",
         &report.variation_replay_errors,
     );
 
     assert!(
         !report.has_failures(strict_variations),
-        "真实棋谱批量回归存在失败项，请查看上方分类报告"
+        "Real-game batch regression reported failures; see the categories above"
     );
 }
 

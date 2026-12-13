@@ -10,9 +10,9 @@ const MAX_FONT_FILE_BYTES: u64 = 64 * 1024 * 1024;
 
 static HAS_BOLD_FONT: AtomicBool = AtomicBool::new(false);
 
-/// 尝试加载本地 CJK 回退字体与无衬线粗体字体，保留内置字体作为基础回退。
+/// Load local CJK fallback and sans-serif bold fonts when available, retaining built-in fonts as the base fallback.
 ///
-/// 可分别通过 `KATRAIN_FONT_PATH` 与 `KATRAIN_BOLD_FONT_PATH` 指定优先字体文件路径。
+/// Specify preferred font files with `KATRAIN_FONT_PATH` and `KATRAIN_BOLD_FONT_PATH`.
 pub(crate) fn install_system_cjk_fallback(ctx: &egui::Context) {
     let cjk_font = load_first_font(&candidate_font_paths(
         "KATRAIN_FONT_PATH",
@@ -43,9 +43,11 @@ pub(crate) fn install_system_cjk_fallback(ctx: &egui::Context) {
             .or_default()
             .push(CJK_FONT_KEY.to_owned());
         cjk_loaded = true;
-        tracing::info!(path = %path.display(), "已加载系统 CJK 字体回退");
+        tracing::info!(path = %path.display(), "Loaded system CJK fallback font");
     } else {
-        tracing::warn!("未在默认目录找到系统 CJK 字体，若中文显示为方块请设置 KATRAIN_FONT_PATH");
+        tracing::warn!(
+            "No system CJK font found in default directories; set KATRAIN_FONT_PATH if CJK text appears as boxes"
+        );
     }
 
     if let Some((path, bytes)) = bold_font {
@@ -61,10 +63,10 @@ pub(crate) fn install_system_cjk_fallback(ctx: &egui::Context) {
             .families
             .insert(egui::FontFamily::Name(Arc::from(BOLD_FONT_FAMILY)), chain);
         bold_loaded = true;
-        tracing::info!(path = %path.display(), "已加载系统粗体字体");
+        tracing::info!(path = %path.display(), "Loaded system bold font");
     } else {
         tracing::warn!(
-            "未在默认目录找到系统粗体字体，候选点数字将使用轻量伪粗体回退，可设置 KATRAIN_BOLD_FONT_PATH 指定"
+            "No system bold font found in default directories; candidate labels will use a lightweight synthetic bold fallback. Set KATRAIN_BOLD_FONT_PATH to choose a font."
         );
     }
 
@@ -74,12 +76,12 @@ pub(crate) fn install_system_cjk_fallback(ctx: &egui::Context) {
     HAS_BOLD_FONT.store(bold_loaded, Ordering::Relaxed);
 }
 
-/// 返回是否已成功注册系统粗体字体族。
+/// Return whether a system bold font family was registered successfully.
 pub(crate) fn has_bold_font() -> bool {
     HAS_BOLD_FONT.load(Ordering::Relaxed)
 }
 
-/// 返回粗体字体族；未加载到系统粗体时安全退回 `Proportional`。
+/// Return the bold font family, falling back to `Proportional` if no system bold font was loaded.
 pub(crate) fn bold_font_family() -> egui::FontFamily {
     if has_bold_font() {
         egui::FontFamily::Name(Arc::from(BOLD_FONT_FAMILY))

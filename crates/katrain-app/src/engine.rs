@@ -8,16 +8,16 @@ use std::collections::HashMap;
 use std::sync::mpsc::TryRecvError;
 use std::thread;
 
-/// 搜索过程中流式上报中间结果的周期（秒）。
+/// Interval in seconds for streaming intermediate search results.
 const STREAM_REPORT_INTERVAL_SECS: f64 = 0.25_f64;
 
-/// 将 `(tree_generation, node_revision)` 打包为单调 `u64` 透传给 `katago-client`，
-/// 在不改动 `katago-client` 契约的前提下彻底阻断换谱/重开后 `NodeId(0), rev=0` 的延迟回包串位。
+/// Pack `(tree_generation, node_revision)` into a monotonically increasing `u64` for `katago-client`,
+/// preventing stale responses from a replaced or reopened game from matching `NodeId(0), rev=0` without changing the client contract.
 const NODE_REVISION_BITS: u32 = 40;
 const NODE_REVISION_MASK: u64 = (1_u64 << NODE_REVISION_BITS) - 1;
 const TREE_GENERATION_MASK: u64 = (1_u64 << (64 - NODE_REVISION_BITS)) - 1;
 
-/// UI 侧可见的 KataGo 引擎会话状态。
+/// KataGo engine session state visible to the UI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EngineStatus {
     Unconfigured,
@@ -41,17 +41,17 @@ struct CachedAnalysis {
     update: AnalysisUpdate,
 }
 
-/// 由 `GameTree` 与当前重放局面构造出的分析请求及可选兼容警告。
+/// Analysis request built from `GameTree` and the current replayed position, with an optional compatibility warning.
 #[derive(Debug, Clone, PartialEq)]
 pub struct BuiltAnalyzeRequest {
     pub request: AnalyzeRequest,
     pub warning: Option<String>,
 }
 
-/// 托管 `EngineClient` 生命周期与按 `NodeId` 索引的分析结果缓存。
+/// Manages the `EngineClient` lifecycle and analysis results cached by `NodeId`.
 ///
-/// 保持 `go-core` 棋谱树纯净，所有 `EngineClient` 收发均为非阻塞调用；
-/// 仅在应用退出（`on_exit`）时执行阻塞回收 `shutdown_blocking`。
+/// Keeps the `go-core` game tree free of engine state; all `EngineClient` sends and receives are non-blocking.
+/// Blocking cleanup via `shutdown_blocking` is only performed when the application exits (`on_exit`).
 pub struct EngineController {
     configured: bool,
     client: Option<EngineClient>,
@@ -95,14 +95,14 @@ impl EngineController {
         self.last_error.as_deref()
     }
 
-    /// 读取指定存活节点与当前 `revision` 匹配的分析缓存（统一为**黑方视角**）。
+    /// Read the cached analysis for the specified live node if its revision matches (always **Black's perspective**).
     pub fn analysis_for(&self, tree: &GameTree, node_id: NodeId) -> Option<&AnalysisUpdate> {
         let live = tree.get(node_id)?;
         let cached = self.analyses.get(&node_id)?;
         (cached.update.node_revision == live.revision).then_some(&cached.update)
     }
 
-    /// 启停自动分析：首次开启时懒启动后台引擎；暂停时仅发送 `CancelAll` 保持进程热驻留。
+    /// Toggle automatic analysis: start the background engine lazily, and send only `CancelAll` when paused so the process stays warm.
     pub fn toggle_analysis(
         &mut self,
         config: &AppConfig,
@@ -130,7 +130,7 @@ impl EngineController {
         if !self.configured {
             self.status = EngineStatus::Unconfigured;
             self.last_error = Some(
-                "请先在 config.toml 中填写 katago_path、model_path 与 config_path".to_string(),
+                "Set katago_path, model_path, and config_path in config.toml first".to_string(),
             );
             ctx.request_repaint();
             return;
@@ -159,7 +159,7 @@ impl EngineController {
                     self.status = EngineStatus::Starting;
                 }
                 Err(err) => {
-                    tracing::error!("启动 KataGo 失败：{err}");
+                    tracing::error!("Failed to start KataGo: {err}");
                     self.auto_analyze = false;
                     self.engine_ready = false;
                     self.active_request = None;
@@ -180,7 +180,7 @@ impl EngineController {
         ctx.request_repaint();
     }
 
-    /// 主动关闭后台 KataGo 进程；回收动作放到短生命周期线程中执行，避免阻塞 UI 渲染帧。
+    /// Stop the background KataGo process; perform cleanup on a short-lived thread to avoid blocking UI rendering.
     pub fn stop_engine_async(&mut self, ctx: &egui::Context) {
         self.auto_analyze = false;
         self.engine_ready = false;
@@ -190,7 +190,7 @@ impl EngineController {
         ctx.request_repaint();
     }
 
-    /// 游标切换或落子后同步分析目标；`katago-client` 调度器内部会自动执行 80 ms 防抖与抢占取消。
+    /// Synchronize the analysis target after navigation or a move; the `katago-client` scheduler applies 80 ms debouncing and preemption.
     pub fn on_current_node_changed(
         &mut self,
         tree: &GameTree,
@@ -205,7 +205,7 @@ impl EngineController {
         ctx.request_repaint();
     }
 
-    /// 切换路数或加载新棋谱时清空本地缓存、推进代数水位并取消引擎在途查询。
+    /// Clear the local cache, advance the generation watermark, and cancel in-flight queries when changing board size or loading a new game.
     pub fn on_tree_replaced(
         &mut self,
         tree: &GameTree,
@@ -227,7 +227,7 @@ impl EngineController {
         ctx.request_repaint();
     }
 
-    /// 每帧开头调用：非阻塞排空后台线程推送的全部 `EngineEvent`（零轮询）。
+    /// Called at the start of each frame to drain all `EngineEvent`s from the background thread without blocking (no polling).
     pub fn poll_events(
         &mut self,
         tree: &GameTree,
@@ -258,7 +258,7 @@ impl EngineController {
         }
 
         if disconnected && self.client.is_some() {
-            self.mark_channel_closed("KataGo 事件通道已意外断开");
+            self.mark_channel_closed("KataGo event channel disconnected unexpectedly");
             return;
         }
 
@@ -267,7 +267,7 @@ impl EngineController {
         }
     }
 
-    /// 应用退出钩子（`eframe::App::on_exit`）调用：发送 `Shutdown` 并等待子进程回收完毕。
+    /// Called by the application-exit hook (`eframe::App::on_exit`): send `Shutdown` and wait for the child process to be reaped.
     pub fn shutdown_blocking(&mut self) {
         self.auto_analyze = false;
         self.engine_ready = false;
@@ -341,7 +341,9 @@ impl EngineController {
             .as_ref()
             .is_some_and(|client| client.analyze_node(built.request).is_err());
         if send_failed {
-            self.mark_channel_closed("向 KataGo 发送分析请求失败，后台通道已关闭");
+            self.mark_channel_closed(
+                "Failed to send analysis request to KataGo: background channel is closed",
+            );
             return;
         }
 
@@ -374,7 +376,7 @@ impl EngineController {
                 false
             }
             EngineEvent::Error(message) => {
-                tracing::warn!("KataGo 事件报错：{message}");
+                tracing::warn!("KataGo event error: {message}");
                 self.last_error = Some(message);
                 self.active_request = None;
                 self.status = if self.engine_ready {
@@ -393,7 +395,9 @@ impl EngineController {
                 if self.last_error.is_some() || (was_auto && code != Some(0)) {
                     self.status = EngineStatus::Error;
                     if self.last_error.is_none() {
-                        self.last_error = Some(format!("KataGo 进程已意外退出（code={code:?}）"));
+                        self.last_error = Some(format!(
+                            "KataGo process exited unexpectedly (code={code:?})"
+                        ));
                     }
                 } else {
                     self.status = idle_status_for(self.configured);
@@ -443,7 +447,7 @@ impl EngineController {
             fallback_target_visits.max(1)
         };
 
-        // 解包还原为真实 `GameNode::revision`，避免向后续 #21/#23 视图泄漏内部代数编码。
+        // Restore the actual `GameNode::revision` so internal generation encoding does not leak into views #21 / #23.
         update.node_revision = live_node.revision;
         self.analyses.insert(
             node_id,
@@ -480,7 +484,7 @@ impl EngineController {
             .as_ref()
             .is_some_and(|client| client.cancel_node(active.node_id).is_err());
         if failed {
-            self.mark_channel_closed("取消 KataGo 查询失败，后台通道已关闭");
+            self.mark_channel_closed("Failed to cancel KataGo query: background channel is closed");
         }
     }
 
@@ -490,7 +494,9 @@ impl EngineController {
             .as_ref()
             .is_some_and(|client| client.cancel_all().is_err());
         if failed {
-            self.mark_channel_closed("取消 KataGo 全部查询失败，后台通道已关闭");
+            self.mark_channel_closed(
+                "Failed to cancel all KataGo queries: background channel is closed",
+            );
         }
     }
 
@@ -515,15 +521,17 @@ impl EngineController {
                 client.shutdown();
             });
         if let Err(err) = spawned {
-            tracing::warn!("创建 KataGo 关闭线程失败，已回退同步回收：{err}");
+            tracing::warn!(
+                "Failed to create KataGo shutdown thread; falling back to synchronous cleanup: {err}"
+            );
         }
     }
 }
 
-/// 从根节点沿路径构建 owned [`AnalyzeRequest`]。
+/// Build an owned [`AnalyzeRequest`] along the path from the root.
 ///
-/// - 常规对局与仅根节点含 `AB`/`AW` 的让子局保留完整 `initial_stones + moves`，维持打劫/全同历史。
-/// - 若路径中存在非根节点摆子编辑，则退化为当前棋盘快照作为 `initial_stones`，避免发送错位手顺。
+/// - Regular games and handicap games with `AB` / `AW` only at the root retain the full `initial_stones + moves` history for ko and superko.
+/// - If setup stones were edited below the root, use the current board snapshot as `initial_stones` to avoid sending a misaligned move sequence.
 pub fn build_analyze_request(
     tree: &GameTree,
     node_id: NodeId,
@@ -533,14 +541,17 @@ pub fn build_analyze_request(
 ) -> Result<BuiltAnalyzeRequest, String> {
     let path = tree.path_from_root(node_id);
     if path.is_empty() {
-        return Err(format!("无法构造分析请求：节点 NodeId({}) 无效", node_id.0));
+        return Err(format!(
+            "Failed to build analysis request: invalid node NodeId({})",
+            node_id.0
+        ));
     }
 
     let mut nodes: Vec<&GameNode> = Vec::with_capacity(path.len());
     for id in path {
         let Some(node) = tree.get(id) else {
             return Err(format!(
-                "无法构造分析请求：路径节点 NodeId({}) 不存在",
+                "Failed to build analysis request: path node NodeId({}) does not exist",
                 id.0
             ));
         };
@@ -578,7 +589,7 @@ pub fn build_analyze_request(
         .map_or(Color::Black, |(color, _)| color.opponent());
     let warning = if expected_next != position.next_player() {
         Some(
-            "当前节点行棋方与手顺默认推算不一致（如空手顺固定让子或显式 PL），现有 AnalyzeRequest 暂未透传 initial_player，KataGo 将按默认行棋方评估"
+            "The player to move at the current node differs from the player inferred from the move sequence (for example, an empty-sequence fixed-handicap game or explicit PL). AnalyzeRequest does not yet pass initial_player, so KataGo will use its default player."
                 .to_string(),
         )
     } else {
@@ -603,7 +614,7 @@ pub fn build_analyze_request(
     })
 }
 
-/// 将着法格式化为 GTP 文本（停一手显示为 `Pass`）。
+/// Format a move as GTP text (`Pass` is used for a pass).
 pub fn format_move(mv: Move, board_x: u8, board_y: u8) -> String {
     match mv {
         Move::Play(point) => point
@@ -790,24 +801,24 @@ mod tests {
         assert_eq!(ctrl.analysis_for(&tree, m1).unwrap().root.visits, 80);
         assert_eq!(ctrl.analysis_for(&tree, m1).unwrap().node_revision, m1_rev);
 
-        // 同请求 visits 回退与更小 request_id 均被拒绝。
+        // Reject both visit-count regressions for the same request and lower request IDs.
         assert!(!ctrl.accept_update(&tree, make_update(2, m1, wire_m1, true, 40), 500));
         assert!(!ctrl.accept_update(&tree, make_update(1, m1, wire_m1, false, 999), 500));
 
-        // 终态回包落地后恢复 Ready，且不再被同请求后续包覆盖。
+        // Restore Ready after the final response and do not overwrite it with later responses for the same request.
         assert!(ctrl.accept_update(&tree, make_update(2, m1, wire_m1, false, 180), 500));
         assert_eq!(ctrl.status(), EngineStatus::Ready);
         assert!(ctrl.has_completed_cache(m1, m1_rev, 500));
         assert!(!ctrl.accept_update(&tree, make_update(2, m1, wire_m1, true, 220), 500));
 
-        // 节点修订号递增或删除后，缓存与旧回包立即失效。
+        // Invalidate cached results and old responses immediately when a node revision changes or the node is deleted.
         tree.invalidate_subtree(m1);
         assert!(ctrl.analysis_for(&tree, m1).is_none());
         assert!(!ctrl.accept_update(&tree, make_update(3, m1, wire_m1, false, 300), 500));
         tree.delete_subtree(m1);
         assert!(ctrl.analysis_for(&tree, m1).is_none());
 
-        // 换谱重开后即便新根节点同为 NodeId(0) 且 revision=0，旧代数回包仍被拦截。
+        // After replacing or reopening a game, reject responses from the previous generation even if the new root is NodeId(0) with revision 0.
         let old_root_wire = encode_wire_revision(ctrl.tree_generation, 0);
         let new_tree = GameTree::new(GameInfo::default());
         ctrl.reset_for_new_tree();

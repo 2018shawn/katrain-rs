@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-/// 棋子颜色。
+/// Stone color.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Color {
     Black,
@@ -16,21 +16,21 @@ impl Color {
     }
 }
 
-/// 棋盘交叉点坐标（0-based，左上角为原点，x 为列，y 为行）。
+/// Board intersection coordinate (zero-based, origin at the top-left; `x` is the column and `y` is the row).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Point {
     pub x: u8,
     pub y: u8,
 }
 
-/// 单步动作（落子或停一手）。
+/// A single action (play a stone or pass).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Move {
     Play(Point),
     Pass,
 }
 
-/// 围棋规则标识（对应 KataGo `rules` 字段）。
+/// Go rules identifier (corresponds to KataGo's `rules` field).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum Rules {
     #[default]
@@ -41,7 +41,7 @@ pub enum Rules {
     TrompTaylor,
 }
 
-/// 对局元信息（来自 SGF 根节点常见头字段）。
+/// Game metadata from common SGF root properties.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GameInfo {
     pub board_x: u8,
@@ -52,7 +52,7 @@ pub struct GameInfo {
     pub player_black: Option<String>,
     pub player_white: Option<String>,
     pub result: Option<String>,
-    /// 生成该棋谱的应用标识（SGF 中的 `AP`）。
+    /// Application identifier that generated the game record (SGF `AP` property).
     pub application: Option<String>,
 }
 

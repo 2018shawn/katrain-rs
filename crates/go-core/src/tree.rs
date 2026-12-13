@@ -1,36 +1,36 @@
 use crate::types::{Color, GameInfo, Move, Point};
 use serde::{Deserialize, Serialize};
 
-/// Arena 节点索引。删除子树时采用墓碑标记（`deleted = true`），
-/// 不做数组紧缩，确保外部异步回调持有的 `NodeId` 永不漂移。
+/// Arena node index. Deleted subtrees are marked with tombstones (`deleted = true`)
+/// rather than compacting the vector, so `NodeId` values held by asynchronous callbacks never shift.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct NodeId(pub usize);
 
-/// 棋谱树中的单个节点。
+/// A single node in the game tree.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GameNode {
     pub id: NodeId,
     pub parent: Option<NodeId>,
-    /// 第 0 个元素默认代表主线或优先延续分支。
+    /// The first child represents the main line or preferred continuation by default.
     pub children: Vec<NodeId>,
-    /// 根节点通常为 `None`；普通落子节点为 `Some((color, mv))`。
+    /// Usually `None` for the root; regular move nodes contain `Some((color, mv))`.
     pub play: Option<(Color, Move)>,
-    /// 摆子属性（SGF 中的 `AB` / `AW`）。
+    /// Setup stones (SGF `AB` / `AW` properties).
     pub setup_black: Vec<Point>,
     pub setup_white: Vec<Point>,
-    /// 节点注释（SGF 中的 `C`）。
+    /// Node comment (SGF `C` property).
     pub comment: String,
-    /// 距根节点的深度（根节点为 0），方便 UI 直接显示手数。
+    /// Depth from the root (zero for the root), for displaying move numbers in the UI.
     pub depth: u32,
-    /// 节点逻辑删除标记。
+    /// Logical deletion marker.
     pub deleted: bool,
-    /// 节点被修改（如删除/重建）后递增，供上层判定分析缓存是否失效。
+    /// Incremented when a node is modified (for example, deleted or rebuilt), allowing higher layers to invalidate analysis caches.
     pub revision: u64,
-    /// 显式指定的下一手行棋方（SGF 中的 `PL`）。
+    /// Explicitly specified next player (SGF `PL` property).
     pub next_player: Option<Color>,
 }
 
-/// 基于 `Vec<GameNode>` 的 Arena 棋谱树。
+/// Arena game tree backed by `Vec<GameNode>`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct GameTree {
     pub info: GameInfo,
@@ -41,7 +41,7 @@ pub struct GameTree {
 }
 
 impl GameTree {
-    /// 创建仅包含空根节点的新棋谱树。
+    /// Create a game tree containing only an empty root node.
     pub fn new(info: GameInfo) -> Self {
         let root_id = NodeId(0);
         let root_node = GameNode {
@@ -91,15 +91,15 @@ impl GameTree {
         }
     }
 
-    /// 分配下一个单调递增的修订号。
+    /// Allocate the next monotonically increasing revision.
     pub fn bump_revision(&mut self) -> u64 {
         let rev = self.next_revision;
         self.next_revision += 1;
         rev
     }
 
-    /// 在 `parent` 下直接追加新子节点并返回其 `NodeId`（不去重、不移动 `current`）。
-    /// 若 `parent` 不存在或已被逻辑删除，返回 `None`。
+    /// Append a new child under `parent` and return its `NodeId` (without deduplication or moving `current`).
+    /// Return `None` if `parent` does not exist or has been logically deleted.
     pub fn append_child(&mut self, parent: NodeId, play: Option<(Color, Move)>) -> Option<NodeId> {
         let depth = self.get(parent)?.depth.saturating_add(1);
         let id = NodeId(self.nodes.len());
@@ -123,8 +123,8 @@ impl GameTree {
         Some(id)
     }
 
-    /// 在当前节点下查找匹配的纯落子分支（不含额外 `AB`/`AW` 摆子）；
-    /// 若已存在则直接切换过去，否则追加新子节点并移动 `current`。
+    /// Find a matching regular-move branch under the current node (without additional `AB` / `AW` setup stones).
+    /// Switch to it if found; otherwise append a child and move `current`.
     pub fn play_or_select(&mut self, color: Color, mv: Move) -> NodeId {
         let parent_id = self.current;
         let target = Some((color, mv));
@@ -152,19 +152,19 @@ impl GameTree {
         new_id
     }
 
-    /// 向父节点回退一步；已在根节点或父节点无效时返回 `None`。
+    /// Move to the parent; return `None` at the root or if the parent is invalid.
     pub fn step_back(&mut self) -> Option<NodeId> {
         let parent_id = self.get(self.current)?.parent?;
         self.set_current(parent_id).then_some(parent_id)
     }
 
-    /// 将当前游标直接重置到根节点并返回根节点索引。
+    /// Reset the current cursor to the root and return its node index.
     pub fn go_to_root(&mut self) -> NodeId {
         self.current = self.root;
         self.root
     }
 
-    /// 沿指定下标的子分支前进一步（`0` 为主线/优先延续分支）；越界或目标已删除返回 `None`。
+    /// Move forward along the child branch at the specified index (`0` is the main line / preferred continuation); return `None` if out of bounds or deleted.
     pub fn step_forward(&mut self, branch_index: usize) -> Option<NodeId> {
         let child_id = self
             .get(self.current)?
@@ -174,8 +174,8 @@ impl GameTree {
         self.set_current(child_id).then_some(child_id)
     }
 
-    /// 在同级分支间按偏移量切换（如 `-1` 切上一分支、`1` 切下一分支）。
-    /// 不循环回绕；处于根节点、`delta == 0` 或目标下标越界时返回 `None` 且不移动游标。
+    /// Switch between sibling branches by an offset (for example, `-1` for the previous branch and `1` for the next).
+    /// Does not wrap around; return `None` without moving the cursor at the root, when `delta == 0`, or when the target index is out of bounds.
     pub fn switch_sibling(&mut self, delta: isize) -> Option<NodeId> {
         if delta == 0 {
             return None;
@@ -192,11 +192,11 @@ impl GameTree {
         self.set_current(target_id).then_some(target_id)
     }
 
-    /// 使用迭代 DFS 逻辑删除 `id` 及其全部后代节点（设置墓碑标记并递增各自 `revision`），
-    /// 同时将其从父节点 `children` 列表中摘除（保持其余兄弟顺序），按前序返回被删节点列表。
+    /// Logically delete `id` and all descendants with iterative DFS (set tombstones and increment their revisions),
+    /// and remove `id` from its parent's `children` while preserving sibling order. Return the deleted nodes in preorder.
     ///
-    /// - 根节点不可删除；传入根节点、越界或已删除节点时返回空 `Vec`。
-    /// - 若当前游标 `current` 位于被删子树内，自动回退至 `id` 的父节点。
+    /// - The root cannot be deleted; return an empty `Vec` for the root, an out-of-bounds ID, or an already deleted node.
+    /// - If `current` is inside the deleted subtree, move it back to the parent of `id`.
     pub fn delete_subtree(&mut self, id: NodeId) -> Vec<NodeId> {
         if id == self.root {
             return Vec::new();
@@ -238,8 +238,8 @@ impl GameTree {
         removed
     }
 
-    /// 迭代递增 `id` 及其所有存活后代节点的 `revision`，按前序返回受影响节点列表，
-    /// 供上层在修改节点摆子等会影响后续局面的属性后使分析缓存失效。
+    /// Increment the revisions of `id` and all its live descendants iteratively, returning affected nodes in preorder.
+    /// Higher layers use this to invalidate analysis caches after changes such as setup-stone edits.
     pub fn invalidate_subtree(&mut self, id: NodeId) -> Vec<NodeId> {
         if self.get(id).is_none() {
             return Vec::new();
@@ -273,8 +273,8 @@ impl GameTree {
         updated
     }
 
-    /// 返回从 `id` 向上回溯至根节点的路径（顺序为 `[id, parent, ..., root]`）。
-    /// 若 `id` 不存在、已被删除或无法连通至根节点，返回空 `Vec`。
+    /// Return the path from `id` back to the root (`[id, parent, ..., root]`).
+    /// Return an empty `Vec` if `id` does not exist, has been deleted, or is disconnected from the root.
     pub fn path_to_root(&self, id: NodeId) -> Vec<NodeId> {
         let mut path = Vec::new();
         let mut cursor = Some(id);
@@ -300,8 +300,8 @@ impl GameTree {
         }
     }
 
-    /// 返回从根节点向下至 `id` 的路径（顺序为 `[root, ..., parent, id]`），便于按手顺重放局面。
-    /// 若 `id` 不存在、已被删除或无法连通至根节点，返回空 `Vec`。
+    /// Return the path from the root down to `id` (`[root, ..., parent, id]`) for replaying the position.
+    /// Return an empty `Vec` if `id` does not exist, has been deleted, or is disconnected from the root.
     pub fn path_from_root(&self, id: NodeId) -> Vec<NodeId> {
         let mut path = self.path_to_root(id);
         path.reverse();
@@ -369,7 +369,7 @@ mod tests {
         assert_eq!(tree.nodes.len(), len_after_first);
         assert_eq!(tree.get(b1).unwrap().revision, b1_rev);
 
-        // 不同落点与不同棋色均建立新分支
+        // Different points and colors each create a new branch.
         tree.go_to_root();
         let b2 = tree.play_or_select(Color::Black, pt(15, 3));
         tree.go_to_root();
@@ -379,7 +379,7 @@ mod tests {
         tree.go_to_root();
         assert_eq!(tree.play_or_select(Color::Black, Move::Pass), pass);
 
-        // 含额外摆子的同着法节点不被普通落子复用
+        // Do not reuse a regular-move branch if the matching node has extra setup stones.
         let setup_branch = tree
             .append_child(root, Some((Color::Black, pt(9, 9))))
             .unwrap();
@@ -447,7 +447,7 @@ mod tests {
             .map(|id| (id, tree.get(id).unwrap().revision))
             .collect();
 
-        // 游标在兄弟分支 v2a 上，删除 v1 不应改变游标
+        // The cursor is on sibling branch v2a; deleting v1 must not move it.
         assert_eq!(tree.current(), v2a);
         let removed = tree.delete_subtree(v1);
         assert_eq!(removed, vec![v1, v1a, v1a1, v1b]);
@@ -466,11 +466,11 @@ mod tests {
             assert!(tree.nodes[id.0].revision > old_rev);
         }
 
-        // 重复删除已墓碑节点无副作用
+        // Deleting an already tombstoned node has no effect.
         assert!(tree.delete_subtree(v1).is_empty());
         assert_eq!(tree.append_child(v1, None), None);
 
-        // 游标在被删子树内部时，自动回退到被删子树的父节点 m1
+        // If the cursor is inside the deleted subtree, move it back to the subtree's parent m1.
         assert_eq!(tree.delete_subtree(v2), vec![v2, v2a]);
         assert_eq!(tree.current(), m1);
         assert!(tree.get(m1).unwrap().children.is_empty());

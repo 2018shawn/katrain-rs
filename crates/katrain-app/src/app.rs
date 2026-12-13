@@ -39,10 +39,10 @@ enum PendingAction {
     OpenPath(PathBuf),
 }
 
-/// `katrain-app` 桌面端根状态。
+/// Root state for the `katrain-app` desktop application.
 ///
-/// 后续在清单 #20 中挂载 `EngineClient` 与按 `NodeId` 索引的分析缓存
-/// `HashMap<NodeId, AnalysisUpdate>`，保持 `go-core` 棋谱树纯净。
+/// Hosts `EngineClient` and a `NodeId`-indexed analysis cache
+/// `HashMap<NodeId, AnalysisUpdate>`, keeping the `go-core` game tree free of UI state.
 pub(crate) struct KatrainApp {
     config: AppConfig,
     config_path: PathBuf,
@@ -144,15 +144,18 @@ impl KatrainApp {
 
     fn config_status_summary(&self) -> String {
         if self.config_created {
-            format!("已生成默认配置模板：{}", self.config_path.display())
+            format!(
+                "Generated default configuration template: {}",
+                self.config_path.display()
+            )
         } else if !self.config.has_engine_paths() {
             format!(
-                "配置已加载（待填写 KataGo 路径）：{}",
+                "Configuration loaded (KataGo paths need to be set): {}",
                 self.config_path.display()
             )
         } else {
             format!(
-                "配置已加载（default_visits={}）：{}",
+                "Configuration loaded (default_visits={}): {}",
                 self.config.default_visits,
                 self.config_path.display()
             )
@@ -168,22 +171,22 @@ impl KatrainApp {
                     ui.strong("KaTrain-rs");
                     ui.separator();
                     if ui
-                        .button("打开")
-                        .on_hover_text("打开 SGF 棋谱 (Ctrl+O)")
+                        .button("Open")
+                        .on_hover_text("Open SGF game (Ctrl+O)")
                         .clicked()
                     {
                         self.request_action(PendingAction::OpenDialog, ctx);
                     }
                     if ui
-                        .button("保存")
-                        .on_hover_text("保存 SGF 棋谱 (Ctrl+S)")
+                        .button("Save")
+                        .on_hover_text("Save SGF game (Ctrl+S)")
                         .clicked()
                     {
                         self.save_current_sgf(ctx);
                     }
                     if ui
-                        .button("另存为")
-                        .on_hover_text("另存为 SGF 棋谱 (Ctrl+Shift+S)")
+                        .button("Save As")
+                        .on_hover_text("Save SGF game as (Ctrl+Shift+S)")
                         .clicked()
                     {
                         self.save_sgf_as(ctx);
@@ -194,22 +197,22 @@ impl KatrainApp {
                     let current_y = self.tree.info.board_y;
                     for size in PRESET_BOARD_SIZES {
                         let selected = current_x == size && current_y == size;
-                        if ui.selectable_label(selected, format!("{size}路")).clicked() && !selected
+                        if ui.selectable_label(selected, format!("{size}x{size}")).clicked() && !selected
                         {
                             self.request_action(PendingAction::NewBoard(size), ctx);
                         }
                     }
 
                     ui.separator();
-                    ui.toggle_value(&mut self.show_coords, "坐标");
-                    ui.toggle_value(&mut self.show_hints, "选点")
-                        .on_hover_text("显示或隐藏 AI 候选选点圆圈与悬停变化图预览");
+                    ui.toggle_value(&mut self.show_coords, "Coordinates");
+                    ui.toggle_value(&mut self.show_hints, "Candidates")
+                        .on_hover_text("Show or hide AI candidate markers and hover PV previews");
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if self.engine.is_running() {
                             if ui
-                                .button("停止")
-                                .on_hover_text("关闭 KataGo 后台进程")
+                                .button("Stop")
+                                .on_hover_text("Stop the KataGo background process")
                                 .clicked()
                             {
                                 self.engine.stop_engine_async(ctx);
@@ -219,17 +222,17 @@ impl KatrainApp {
 
                         let has_paths = self.config.has_engine_paths();
                         let button_label = if self.engine.is_auto_analyze() {
-                            "暂停分析"
+                            "Pause Analysis"
                         } else {
-                            "开始分析"
+                            "Start Analysis"
                         };
                         let disabled_hint = format!(
-                            "请先在 {} 中填写 katago_path、model_path 与 config_path",
+                            "Set katago_path, model_path, and config_path in {} first",
                             self.config_path.display()
                         );
                         if ui
                             .add_enabled(has_paths, egui::Button::new(button_label))
-                            .on_hover_text("切换当前局面自动分析 (Space)；暂停后保持引擎进程热驻留")
+                            .on_hover_text("Toggle automatic analysis for the current position (Space); pausing keeps the engine running")
                             .on_disabled_hover_text(disabled_hint)
                             .clicked()
                         {
@@ -258,7 +261,7 @@ impl KatrainApp {
     fn render_status_bar(&self, ctx: &egui::Context) {
         let (board_w, board_h) = self.last_board_px;
         let right_text = format!(
-            "{} | 棋盘 {board_w}×{board_h} px | 空闲零轮询",
+            "{} | Board {board_w}×{board_h} px | Idle (no polling)",
             self.last_mode.label()
         );
 
@@ -361,7 +364,7 @@ impl KatrainApp {
                                         "branch_tree_compact",
                                         84.0_f32,
                                     );
-                                    // LayoutMode::Compact（col 保持本地原有的 left 或 right）
+                                    // Keep the existing left or right column in compact mode.
                                     self.render_comment_card(left, "comment_compact", 72.0_f32);
                                 });
                                 ui.add_space(8.0);
@@ -373,40 +376,40 @@ impl KatrainApp {
 
     fn render_game_info_card(&self, ui: &mut egui::Ui) {
         let info = &self.tree.info;
-        let black_name = info.player_black.as_deref().unwrap_or("黑方");
-        let white_name = info.player_white.as_deref().unwrap_or("白方");
+        let black_name = info.player_black.as_deref().unwrap_or("Black");
+        let white_name = info.player_white.as_deref().unwrap_or("White");
         let depth = self.tree.get(self.tree.current()).map_or(0, |n| n.depth);
         let (turn_label, black_caps, white_caps) = match &self.position {
             Some(pos) => {
                 let turn = match pos.next_player() {
-                    Color::Black => "黑方行棋",
-                    Color::White => "白方行棋",
+                    Color::Black => "Black to play",
+                    Color::White => "White to play",
                 };
                 (turn, pos.captures_black(), pos.captures_white())
             }
-            None => ("局面重放异常", 0, 0),
+            None => ("Position replay failed", 0, 0),
         };
 
         card_frame().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.strong("对局信息");
+            ui.strong("Game Info");
             ui.add_space(6.0);
             render_player_row(ui, "●", black_name, black_caps);
             render_player_row(ui, "○", white_name, white_caps);
             ui.separator();
-            ui.label(format!("第 {depth} 手 · {turn_label}"));
+            ui.label(format!("Move {depth} · {turn_label}"));
             ui.colored_label(
                 MUTED_TEXT,
                 format!(
-                    "{}×{} · {} · 贴目 {:.1}",
+                    "{}×{} · {} · Komi {:.1}",
                     info.board_x, info.board_y, info.rules, info.komi
                 ),
             );
             if info.handicap >= 2 {
-                ui.colored_label(MUTED_TEXT, format!("让子：{}", info.handicap));
+                ui.colored_label(MUTED_TEXT, format!("Handicap: {}", info.handicap));
             }
             if let Some(result) = &info.result {
-                ui.colored_label(MUTED_TEXT, format!("结果：{result}"));
+                ui.colored_label(MUTED_TEXT, format!("Result: {result}"));
             }
             ui.separator();
             self.render_analysis_summary(ui, info.board_x, info.board_y);
@@ -418,14 +421,14 @@ impl KatrainApp {
         card_frame().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
-                if nav_button(ui, "|<", nav.can_go_back, "回到开局 (Home)") {
+                if nav_button(ui, "|<", nav.can_go_back, "Go to start (Home)") {
                     self.navigate(NavAction::GoToRoot, ui.ctx());
                 }
                 if nav_button(
                     ui,
                     "<",
                     nav.can_go_back,
-                    "上一手 (← / 滚轮上；Shift+← 或 PageUp 快退 10 手)",
+                    "Previous move (← / scroll up; Shift+← or PageUp: back 10 moves)",
                 ) {
                     self.navigate(NavAction::StepBack(1), ui.ctx());
                 }
@@ -433,15 +436,15 @@ impl KatrainApp {
                     ui,
                     ">",
                     nav.can_go_forward,
-                    "下一手 (→ / 滚轮下；Shift+→ 或 PageDown 快进 10 手)",
+                    "Next move (→ / scroll down; Shift+→ or PageDown: forward 10 moves)",
                 ) {
                     self.navigate(NavAction::StepForward(1), ui.ctx());
                 }
-                if nav_button(ui, ">|", nav.can_go_forward, "跳至主线末尾 (End)") {
+                if nav_button(ui, ">|", nav.can_go_forward, "Go to end of main line (End)") {
                     self.navigate(NavAction::GoToEnd, ui.ctx());
                 }
                 ui.separator();
-                if nav_button(ui, "停一手", can_play, "停一手 (P)") {
+                if nav_button(ui, "Pass", can_play, "Pass (P)") {
                     self.try_play_move(Move::Pass, ui.ctx());
                 }
             });
@@ -450,20 +453,20 @@ impl KatrainApp {
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
                     if let Some((index, total)) = nav.sibling_branch {
-                        if nav_button(ui, "↑", index > 1, "上一个同级分支 (↑)") {
+                        if nav_button(ui, "↑", index > 1, "Previous sibling branch (↑)") {
                             self.navigate(NavAction::SwitchSibling(-1), ui.ctx());
                         }
-                        if nav_button(ui, "↓", index < total, "下一个同级分支 (↓)") {
+                        if nav_button(ui, "↓", index < total, "Next sibling branch (↓)") {
                             self.navigate(NavAction::SwitchSibling(1), ui.ctx());
                         }
-                        let kind = if index == 1 { "主线" } else { "分支" };
+                        let kind = if index == 1 { "Main line" } else { "Variation" };
                         ui.colored_label(MUTED_TEXT, format!("{kind} {index}/{total}"));
                     }
                     if nav.child_count > 1 {
                         if nav.sibling_branch.is_some() {
                             ui.separator();
                         }
-                        ui.colored_label(MUTED_TEXT, format!("前方 {} 分支", nav.child_count));
+                        ui.colored_label(MUTED_TEXT, format!("{} continuations", nav.child_count));
                     }
                 });
             }
@@ -536,7 +539,7 @@ impl KatrainApp {
                     .map(|preview| preview.status_summary.clone());
                 if self.pv_notice != new_pv_notice {
                     self.pv_notice = new_pv_notice;
-                    // 底栏在本帧较早阶段已渲染，仅在悬停变化图切换时补绘 1 帧后恢复零轮询。
+                    // The status bar was already rendered this frame; repaint once when the hovered PV changes, then return to idle.
                     ctx.request_repaint();
                 }
 
@@ -613,7 +616,7 @@ impl KatrainApp {
                 } else {
                     ui.scope_builder(egui::UiBuilder::new().max_rect(canvas_rect), |ui| {
                         ui.centered_and_justified(|ui| {
-                            ui.colored_label(STATUS_ERROR, "当前节点局面重放失败");
+                            ui.colored_label(STATUS_ERROR, "Failed to replay the current position");
                         });
                     });
                 }
@@ -662,7 +665,7 @@ impl KatrainApp {
         self.position = position;
         self.position_error = position_error;
         self.move_notice = match mv {
-            Move::Pass => Some(format!("{}停一手", color_label(color))),
+            Move::Pass => Some(format!("{} passes", color_label(color))),
             Move::Play(_) => None,
         };
         self.engine.on_current_node_changed(
@@ -671,7 +674,7 @@ impl KatrainApp {
             self.config.default_visits,
             ctx,
         );
-        // 侧栏与底栏在本帧较早阶段已渲染，补绘 1 帧同步手数、提子与状态提示后恢复零轮询。
+        // The sidebar and status bar were already rendered this frame; repaint once to update the move, captures, and status before returning to idle.
         ctx.request_repaint();
     }
 
@@ -712,7 +715,7 @@ impl KatrainApp {
         let (position, position_error) = replay_current(&self.tree);
         self.position = position;
         self.position_error = position_error;
-        // 离开停一手节点时清掉旧提示，翻回停一手节点时重新提示，避免无圆环产生困惑。
+        // Clear the notice when leaving a pass node and restore it when returning, avoiding confusion when no move marker is shown.
         self.move_notice = current_pass_notice(&self.tree);
         ctx.request_repaint();
         true
@@ -752,14 +755,19 @@ impl KatrainApp {
             ui.add_space(2.0_f32);
 
             let phase = if update.is_during_search {
-                "（搜索中…）"
+                " (searching…)"
             } else {
                 ""
             };
             let best = update
                 .moves
                 .first()
-                .map(|cand| format!(" · 首选 {}", engine::format_move(cand.mv, board_x, board_y)))
+                .map(|cand| {
+                    format!(
+                        " · Best: {}",
+                        engine::format_move(cand.mv, board_x, board_y)
+                    )
+                })
                 .unwrap_or_default();
             ui.colored_label(MUTED_TEXT, format!("visits {}{phase}{best}", root.visits));
             return;
@@ -767,12 +775,18 @@ impl KatrainApp {
 
         let (hint, color) = match self.engine.status() {
             EngineStatus::Analyzing { node_id } if node_id == current_id => {
-                ("AI 正在分析当前局面…", STATUS_READY_HINT)
+                ("AI is analyzing the current position…", STATUS_READY_HINT)
             }
-            EngineStatus::Starting => ("正在等待 KataGo 启动握手…", STATUS_READY_HINT),
-            EngineStatus::Error => ("引擎异常（悬停底栏查看详情）", STATUS_ERROR),
-            EngineStatus::Unconfigured => ("未配置 KataGo 路径", MUTED_TEXT),
-            _ => ("按 Space 或点击「开始分析」", MUTED_TEXT),
+            EngineStatus::Starting => (
+                "Waiting for the KataGo startup handshake…",
+                STATUS_READY_HINT,
+            ),
+            EngineStatus::Error => (
+                "Engine error (hover over the status bar for details)",
+                STATUS_ERROR,
+            ),
+            EngineStatus::Unconfigured => ("KataGo paths are not configured", MUTED_TEXT),
+            _ => ("Press Space or click “Start Analysis”", MUTED_TEXT),
         };
         ui.colored_label(color, hint);
     }
@@ -809,7 +823,7 @@ impl KatrainApp {
                 });
         });
         if self.graph_view.perspective != prev_perspective {
-            // 对局信息卡在本帧更早阶段已绘制，补绘 1 帧同步视角文案与胜率条后恢复零轮询。
+            // The game info card was already rendered this frame; repaint once to update the perspective label and win-rate bar, then return to idle.
             ui.ctx().request_repaint();
         }
         if let Some(node_id) = clicked {
@@ -823,17 +837,17 @@ impl KatrainApp {
                 let name = sgf_io::display_file_name(&path);
                 let text = if loaded.game_count > 1 {
                     format!(
-                        "已打开 {name}（共 {} 局，当前载入第 1 局 · {} 节点）",
+                        "Opened {name} ({} games; loaded game 1 · {} nodes)",
                         loaded.game_count, loaded.node_count
                     )
                 } else {
-                    format!("已打开 {name}（{} 节点）", loaded.node_count)
+                    format!("Opened {name} ({} nodes)", loaded.node_count)
                 };
                 tracing::info!(
                     path = %path.display(),
                     games = loaded.game_count,
                     nodes = loaded.node_count,
-                    "已加载 SGF 棋谱"
+                    "Loaded SGF game"
                 );
                 self.install_tree(loaded.tree, Some(path), Some(FileNotice::ok(text)), ctx);
             }
@@ -877,13 +891,13 @@ impl KatrainApp {
         match sgf_io::write_sgf_file(&path, &self.tree) {
             Ok(()) => {
                 let name = sgf_io::display_file_name(&path);
-                tracing::info!(path = %path.display(), "已保存 SGF 棋谱");
+                tracing::info!(path = %path.display(), "Saved SGF game");
                 if let Some(dir) = sgf_io::non_empty_parent(&path) {
                     self.last_sgf_dir = Some(dir.to_path_buf());
                 }
                 self.current_file = Some(path);
                 self.is_dirty = false;
-                self.file_notice = Some(FileNotice::ok(format!("已保存 {name}")));
+                self.file_notice = Some(FileNotice::ok(format!("Saved {name}")));
                 self.sync_window_title(ctx);
                 ctx.request_repaint();
                 true
@@ -966,25 +980,25 @@ impl KatrainApp {
             .current_file
             .as_deref()
             .map(sgf_io::display_file_name)
-            .unwrap_or_else(|| "当前未命名棋谱".to_string());
+            .unwrap_or_else(|| "Untitled game".to_string());
         let mut choice = None;
-        egui::Window::new("未保存的更改")
+        egui::Window::new("Unsaved Changes")
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
                 ui.label(format!(
-                    "{target_name} 有未保存的新落子或分支，是否先保存？"
+                    "{target_name} has unsaved moves or variations. Save before continuing?"
                 ));
                 ui.add_space(10.0_f32);
                 ui.horizontal(|ui| {
-                    if ui.button("保存并继续").clicked() {
+                    if ui.button("Save and Continue").clicked() {
                         choice = Some(0_u8);
                     }
-                    if ui.button("放弃更改").clicked() {
+                    if ui.button("Discard Changes").clicked() {
                         choice = Some(1_u8);
                     }
-                    if ui.button("取消").clicked() {
+                    if ui.button("Cancel").clicked() {
                         choice = Some(2_u8);
                     }
                 });
@@ -1012,7 +1026,7 @@ impl KatrainApp {
             .unwrap_or("");
         card_frame().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.strong("节点注释");
+            ui.strong("Node Comment");
             ui.add_space(2.0_f32);
             ScrollArea::vertical()
                 .id_salt(id_salt)
@@ -1020,7 +1034,7 @@ impl KatrainApp {
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     if comment.is_empty() {
-                        ui.colored_label(MUTED_TEXT, "当前节点无注释");
+                        ui.colored_label(MUTED_TEXT, "No comment for this node");
                     } else {
                         ui.add(Label::new(comment).wrap());
                     }
@@ -1064,7 +1078,7 @@ impl eframe::App for KatrainApp {
 fn replay_current(tree: &GameTree) -> (Option<Position>, Option<String>) {
     match tree.current_position() {
         Ok(pos) => (Some(pos), None),
-        Err(err) => (None, Some(format!("局面重建失败：{err}"))),
+        Err(err) => (None, Some(format!("Failed to rebuild position: {err}"))),
     }
 }
 
@@ -1095,7 +1109,7 @@ fn card_frame() -> Frame {
 fn render_player_row(ui: &mut egui::Ui, marker: &str, name: &str, captures: u32) {
     ui.horizontal(|ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.colored_label(MUTED_TEXT, format!("提子 {captures}"));
+            ui.colored_label(MUTED_TEXT, format!("Captures {captures}"));
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 ui.add(Label::new(format!("{marker} {name}")).truncate());
             });
@@ -1131,18 +1145,22 @@ fn format_illegal_move(err: &CoreError, board_x: u8, board_y: u8) -> Option<Stri
     };
     match *err {
         CoreError::PointOccupied { .. } | CoreError::OutOfBounds { .. } => None,
-        CoreError::Suicide { point } => Some(format!("{} 不可落子：禁止自杀", coord(point))),
-        CoreError::KoViolation { point } => {
-            Some(format!("{} 不可落子：打劫不能立即提回", coord(point)))
-        }
-        _ => Some(format!("无法落子：{err}")),
+        CoreError::Suicide { point } => Some(format!(
+            "{} is an illegal move: suicide is not allowed",
+            coord(point)
+        )),
+        CoreError::KoViolation { point } => Some(format!(
+            "{} is an illegal move: immediate ko recapture is not allowed",
+            coord(point)
+        )),
+        _ => Some(format!("Illegal move: {err}")),
     }
 }
 
 const fn color_label(color: Color) -> &'static str {
     match color {
-        Color::Black => "黑方",
-        Color::White => "白方",
+        Color::Black => "Black",
+        Color::White => "White",
     }
 }
 
@@ -1155,20 +1173,20 @@ fn nav_button(ui: &mut egui::Ui, label: &str, enabled: bool, tooltip: &str) -> b
 
 fn current_pass_notice(tree: &GameTree) -> Option<String> {
     match tree.get(tree.current())?.play {
-        Some((color, Move::Pass)) => Some(format!("{}停一手", color_label(color))),
+        Some((color, Move::Pass)) => Some(format!("{} passes", color_label(color))),
         _ => None,
     }
 }
 
 const fn engine_status_badge(status: EngineStatus, auto_analyze: bool) -> (&'static str, Color32) {
     match status {
-        EngineStatus::Unconfigured => ("引擎：未配置路径", STATUS_WARN),
-        EngineStatus::Stopped => ("引擎：未启动", MUTED_TEXT),
-        EngineStatus::Starting => ("引擎：启动中…", STATUS_READY_HINT),
-        EngineStatus::Ready if auto_analyze => ("引擎：就绪", STATUS_OK),
-        EngineStatus::Ready => ("引擎：已暂停", STATUS_READY_HINT),
-        EngineStatus::Analyzing { .. } => ("引擎：分析中…", STATUS_OK),
-        EngineStatus::Error => ("引擎：异常", STATUS_ERROR),
+        EngineStatus::Unconfigured => ("Engine: paths not configured", STATUS_WARN),
+        EngineStatus::Stopped => ("Engine: stopped", MUTED_TEXT),
+        EngineStatus::Starting => ("Engine: starting…", STATUS_READY_HINT),
+        EngineStatus::Ready if auto_analyze => ("Engine: ready", STATUS_OK),
+        EngineStatus::Ready => ("Engine: paused", STATUS_READY_HINT),
+        EngineStatus::Analyzing { .. } => ("Engine: analyzing…", STATUS_OK),
+        EngineStatus::Error => ("Engine: error", STATUS_ERROR),
     }
 }
 

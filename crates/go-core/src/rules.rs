@@ -3,7 +3,7 @@ use crate::types::Rules;
 use std::fmt;
 use std::str::FromStr;
 
-/// 缺失或非法 SGF `KM` 属性时的默认贴目值。
+/// Default komi when the SGF `KM` property is missing or invalid.
 pub const DEFAULT_KOMI: f32 = 6.5;
 
 const HUNDREDTHS_KOMI_THRESHOLD: f64 = 100.0;
@@ -11,7 +11,7 @@ const HUNDREDTHS_STONE_STEP: f64 = 25.0;
 const HUNDREDTHS_HALF_POINT_STEP: f64 = 50.0;
 
 impl Rules {
-    /// 返回 KataGo Analysis Engine 支持的规范规则简写字符串。
+    /// Return the canonical rules string supported by KataGo Analysis Engine.
     pub const fn as_katago_str(self) -> &'static str {
         match self {
             Self::Chinese => "chinese",
@@ -22,7 +22,7 @@ impl Rules {
         }
     }
 
-    /// 解析 SGF `RU` 属性值；缺失或无法识别时回退到 `Rules::default()`（`Rules::Chinese`）。
+    /// Parse the SGF `RU` property; fall back to `Rules::default()` (`Rules::Chinese`) if missing or unrecognized.
     pub fn parse_or_default(raw: Option<&str>) -> Self {
         raw.and_then(|value| value.parse().ok()).unwrap_or_default()
     }
@@ -69,25 +69,25 @@ impl FromStr for Rules {
     }
 }
 
-/// 规范化 SGF 根节点 `KM` 字符串（默认按 [`Rules::Chinese`] 调用 [`normalize_komi_for_rules`]）。
+/// Normalize the SGF root `KM` string (uses [`Rules::Chinese`] with [`normalize_komi_for_rules`] by default).
 ///
-/// - 缺失、空串、非数字或非有限浮点（`NaN`/`inf`）回退到 [`DEFAULT_KOMI`]（`6.5`）。
-/// - 保留 `0` / `-0.0` 为 `+0.0`。
-/// - 对满足 `|km| >= 100` 且可被 `25` 整除的百分制贴目按 [`normalize_komi_for_rules`] 换算。
+/// - Missing, empty, non-numeric, or non-finite values (`NaN` / `inf`) fall back to [`DEFAULT_KOMI`] (`6.5`).
+/// - Normalize `0` / `-0.0` to `+0.0`.
+/// - Convert percentage-style komi values where `|km| >= 100` and `km` is divisible by `25`.
 pub fn normalize_komi(raw: Option<&str>) -> f32 {
     normalize_komi_for_rules(raw, Rules::Chinese)
 }
 
-/// 结合对局规则 [`Rules`] 规范化 SGF 根节点 `KM` 字符串。
+/// Normalize the SGF root `KM` string according to the game [`Rules`].
 ///
-/// 不依赖 `AP` 标签白名单（腾讯/野狐棋谱在导谱或经 KaTrain / GNU Go 另存后 `AP` 常被覆写，
-/// 但原始百分制 `KM` 会被原样保留）：
-/// - 对 `|km| >= 100` 且可被 `25` 整除的数值启用百分制换算：
-///   - `|km| % 50 != 0`（如 `375`、`325`、`275`）一律按百分子换算为 `(km / 100) * 2`。
-///   - `|km| % 50 == 0`（如 `650`、`550`、`750`、`300`）按规则区分：
-///     [`Rules::Chinese`] 视为百分子 `(km / 100) * 2`，其余规则视为百分目 `km / 100`。
-/// - 缺失、空串、非数字或非有限浮点（含转 `f32` 后溢出）回退到 [`DEFAULT_KOMI`]（`6.5`）。
-/// - 保留 `0` / `-0.0` 为 `+0.0`。
+/// Do not rely on an `AP` allowlist: Tencent and Fox Go records may have their `AP` overwritten when exported
+/// or resaved by KaTrain / GNU Go, while the original percentage-style `KM` value is preserved.
+/// - Convert values with `|km| >= 100` that are divisible by `25`:
+///   - If `|km| % 50 != 0` (for example, `375`, `325`, `275`), treat the value as hundredths of a point: `(km / 100) * 2`.
+///   - If `|km| % 50 == 0` (for example, `650`, `550`, `750`, `300`), use the rules to disambiguate:
+///     [`Rules::Chinese`] treats the value as hundredths of a point `(km / 100) * 2`; other rules treat it as tenths `km / 100`.
+/// - Missing, empty, non-numeric, or non-finite values (including `f32` overflow) fall back to [`DEFAULT_KOMI`] (`6.5`).
+/// - Normalize `0` / `-0.0` to `+0.0`.
 pub fn normalize_komi_for_rules(raw: Option<&str>, rules: Rules) -> f32 {
     let Some(text) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         return DEFAULT_KOMI;
@@ -221,7 +221,7 @@ mod tests {
         assert_komi_eq(normalize_komi(Some("100")), 2.0);
         assert_komi_eq(normalize_komi(Some("-375")), -7.5);
 
-        // 未达阈值或非 25 整数倍时保持原值，避免误换算
+        // Keep values below the threshold or not divisible by 25 unchanged to avoid incorrect conversions.
         assert_komi_eq(normalize_komi(Some("75")), 75.0);
         assert_komi_eq(normalize_komi(Some("-75")), -75.0);
         assert_komi_eq(normalize_komi(Some("99")), 99.0);
@@ -231,12 +231,12 @@ mod tests {
 
     #[test]
     fn normalizes_hundredths_komi_according_to_rules() {
-        // 中国规则：按百分子（÷ 50）换算
+        // Chinese rules: convert hundredths of a point (divide by 50).
         assert_komi_eq(normalize_komi_for_rules(Some("375"), Rules::Chinese), 7.5);
         assert_komi_eq(normalize_komi_for_rules(Some("300"), Rules::Chinese), 6.0);
         assert_komi_eq(normalize_komi_for_rules(Some("0"), Rules::Chinese), 0.0);
 
-        // 数目法规则：50 的倍数按百分目（÷ 100）换算
+        // Japanese counting rules: multiples of 50 are treated as tenths (divide by 100).
         for rule in [
             Rules::Japanese,
             Rules::Korean,
@@ -249,7 +249,7 @@ mod tests {
             assert_komi_eq(normalize_komi_for_rules(Some("100"), rule), 1.0);
             assert_komi_eq(normalize_komi_for_rules(Some("-650"), rule), -6.5);
             assert_komi_eq(normalize_komi_for_rules(Some("6.5"), rule), 6.5);
-            // 尾数 25/75 不可能是合法 0.5 步长目数，统一按百分子换算
+            // Values ending in 25 or 75 cannot be valid half-point komi; treat them as hundredths of a point.
             assert_komi_eq(normalize_komi_for_rules(Some("375"), rule), 7.5);
         }
     }

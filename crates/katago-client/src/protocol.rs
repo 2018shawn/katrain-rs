@@ -6,12 +6,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 impl RequestId {
-    /// 编码为 KataGo JSON 协议使用的 `id` 字符串。
+    /// Encode as the `id` string used by the KataGo JSON protocol.
     pub fn to_wire_id(self) -> String {
         self.0.to_string()
     }
 
-    /// 严格解析由 [`Self::to_wire_id`] 生成的非负十进制数字编号。
+    /// Strictly parse a non-negative decimal ID produced by [`Self::to_wire_id`].
     pub fn from_wire_id(raw: &str) -> Option<Self> {
         if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
             return None;
@@ -20,7 +20,7 @@ impl RequestId {
     }
 }
 
-/// KataGo Analysis Engine 协议中的棋色标记（`"B"` / `"W"`）。
+/// Stone color marker in the KataGo Analysis Engine protocol (`"B"` / `"W"`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum WireColor {
     #[serde(rename = "B")]
@@ -56,21 +56,21 @@ impl From<WireColor> for Color {
     }
 }
 
-/// KataGo `reportAnalysisWinratesAs` 胜率/目差汇报视角。
+/// Perspective used by KataGo's `reportAnalysisWinratesAs` for win rates and score leads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "UPPERCASE")]
 pub enum ReportPerspective {
-    /// 始终以黑方视角汇报（本仓库发出查询时的默认强制覆写值）。
+    /// Always report from Black's perspective (the default override used for queries in this project).
     #[default]
     Black,
-    /// 始终以白方视角汇报。
+    /// Always report from White's perspective.
     White,
-    /// 以当前待行棋方（`rootInfo.currentPlayer`）视角汇报。
+    /// Report from the perspective of the player to move (`rootInfo.currentPlayer`).
     #[serde(rename = "SIDETOMOVE")]
     SideToMove,
 }
 
-/// 单次查询附带的 KataGo `overrideSettings` 子集。
+/// Subset of KataGo `overrideSettings` attached to a single query.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OverrideSettings {
@@ -81,7 +81,7 @@ pub struct OverrideSettings {
 }
 
 impl OverrideSettings {
-    /// 强制以黑方视角返回评估结果，屏蔽用户本地 `analysis.cfg` 的视角配置差异。
+    /// Force evaluations to use Black's perspective, regardless of the local `analysis.cfg` perspective setting.
     pub const fn black_perspective() -> Self {
         Self {
             report_analysis_winrates_as: Some(ReportPerspective::Black),
@@ -90,7 +90,7 @@ impl OverrideSettings {
     }
 }
 
-/// 发往 KataGo Analysis Engine stdin 的单条分析查询 JSON 对象。
+/// Single analysis query JSON object sent to KataGo Analysis Engine stdin.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AnalysisQuery {
@@ -99,7 +99,7 @@ pub struct AnalysisQuery {
     pub initial_stones: Vec<(WireColor, String)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub initial_player: Option<WireColor>,
-    /// 即使为空手顺也必须显式序列化为 `"moves":[]`。
+    /// Always serialize explicitly as `"moves":[]`, even when there are no moves.
     pub moves: Vec<(WireColor, String)>,
     pub rules: String,
     pub komi: f32,
@@ -118,13 +118,13 @@ pub struct AnalysisQuery {
 }
 
 impl AnalysisQuery {
-    /// 由内部领域请求 [`AnalyzeRequest`] 构造协议查询，默认强制覆盖为黑方视角输出。
+    /// Build a protocol query from the internal [`AnalyzeRequest`], forcing Black's perspective by default.
     pub fn from_request(request_id: RequestId, req: &AnalyzeRequest) -> Result<Self, ClientError> {
         validate_board_size(req.board_x, req.board_y)?;
         let komi = validate_finite_komi(req.komi)?;
         if req.max_visits == Some(0) {
             return Err(ClientError::InvalidRequest {
-                reason: "max_visits 必须大于 0".to_string(),
+                reason: "max_visits must be greater than 0".to_string(),
             });
         }
 
@@ -157,27 +157,27 @@ impl AnalysisQuery {
         })
     }
 
-    /// 显式指定初始待行棋方（供固定让子局或 SGF `PL` 场景使用）。
+    /// Explicitly set the initial player to move (for fixed-handicap games or SGF `PL`).
     pub fn with_initial_player(mut self, color: Color) -> Self {
         self.initial_player = Some(WireColor::from(color));
         self
     }
 
-    /// 设置搜索过程中的流式中间回报周期（单位：秒，必须为正有限数）。
+    /// Set the interval, in seconds, for streaming intermediate search results (must be finite and positive).
     pub fn with_report_during_search_every(mut self, seconds: f64) -> Result<Self, ClientError> {
         validate_positive_seconds("report_during_search_every", seconds)?;
         self.report_during_search_every = Some(seconds);
         Ok(self)
     }
 
-    /// 设置单次查询的最大搜索时长覆盖值（单位：秒，必须为正有限数）。
+    /// Set the maximum search time override for a query (in seconds; must be finite and positive).
     pub fn with_max_time(mut self, seconds: f64) -> Result<Self, ClientError> {
         validate_positive_seconds("max_time", seconds)?;
         self.override_settings.get_or_insert_default().max_time = Some(seconds);
         Ok(self)
     }
 
-    /// 序列化为单行 JSON 文本（不含末尾换行符）。
+    /// Serialize as a single-line JSON string without a trailing newline.
     pub fn to_json_line(&self) -> Result<String, ClientError> {
         validate_finite_komi(self.komi)?;
         if let Some(seconds) = self.report_during_search_every {
@@ -190,7 +190,7 @@ impl AnalysisQuery {
     }
 }
 
-/// 发往 KataGo Analysis Engine stdin 的控制指令。
+/// Control command sent to KataGo Analysis Engine stdin.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action")]
 pub enum ActionRequest {
@@ -234,13 +234,13 @@ impl ActionRequest {
         }
     }
 
-    /// 序列化为单行 JSON 文本（不含末尾换行符）。
+    /// Serialize as a single-line JSON string without a trailing newline.
     pub fn to_json_line(&self) -> Result<String, ClientError> {
         serialize_json_line(self)
     }
 }
 
-/// KataGo 原始响应中的 `rootInfo` 核心字段（其余扩展字段自动忽略以保持向前兼容）。
+/// Core fields from KataGo's raw `rootInfo` response (other fields are ignored for forward compatibility).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RootInfo {
@@ -250,7 +250,7 @@ pub struct RootInfo {
     pub score_lead: f64,
 }
 
-/// KataGo 原始响应中的 `moveInfos` 单项核心字段。
+/// Core fields for one entry in KataGo's raw `moveInfos` response.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MoveInfo {
@@ -265,7 +265,7 @@ pub struct MoveInfo {
     pub pv: Vec<String>,
 }
 
-/// KataGo 常规/流式分析响应。
+/// KataGo regular or streaming analysis response.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AnalysisResponse {
@@ -280,7 +280,7 @@ pub struct AnalysisResponse {
     pub ownership: Option<Vec<f64>>,
 }
 
-/// 查询在产生结果前被终止或无结果时的结束响应。
+/// End-of-query response when a query is terminated or produces no results.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NoResultsResponse {
@@ -291,7 +291,7 @@ pub struct NoResultsResponse {
     pub no_results: bool,
 }
 
-/// 控制指令（`terminate` / `terminate_all` / `query_version`）回执。
+/// Acknowledgment for a control command (`terminate`, `terminate_all`, or `query_version`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActionAck {
     pub id: String,
@@ -304,7 +304,7 @@ pub struct ActionAck {
     pub git_hash: Option<String>,
 }
 
-/// KataGo 错误响应（顶层 JSON 解析错误可能不含 `id` 与 `field`）。
+/// KataGo error response (top-level JSON parsing errors may omit `id` and `field`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ErrorResponse {
     pub error: String,
@@ -314,7 +314,7 @@ pub struct ErrorResponse {
     pub field: Option<String>,
 }
 
-/// KataGo 非致命警告响应。
+/// KataGo non-fatal warning response.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WarningResponse {
     pub warning: String,
@@ -324,7 +324,7 @@ pub struct WarningResponse {
     pub field: Option<String>,
 }
 
-/// 从 KataGo stdout 单行 JSON 解析出的强类型线缆消息。
+/// Strongly typed wire message parsed from one line of KataGo stdout JSON.
 #[derive(Debug, Clone, PartialEq)]
 pub enum WireResponse {
     Analysis(AnalysisResponse),
@@ -335,7 +335,7 @@ pub enum WireResponse {
 }
 
 impl WireResponse {
-    /// 返回响应中携带的原始 `id`（全局错误行可能缺失）。
+    /// Return the raw `id` carried by the response (may be absent on global error lines).
     pub fn id(&self) -> Option<&str> {
         match self {
             Self::Analysis(resp) => Some(resp.id.as_str()),
@@ -346,13 +346,13 @@ impl WireResponse {
         }
     }
 
-    /// 若 `id` 符合 [`RequestId`] 格式，则解析为强类型请求编号。
+    /// Parse `id` as a strongly typed request ID if it matches the [`RequestId`] format.
     pub fn request_id(&self) -> Option<RequestId> {
         self.id().and_then(RequestId::from_wire_id)
     }
 }
 
-/// 后台路由表为在途查询保存的最小元数据，用于把原始响应还原为 [`AnalysisUpdate`]。
+/// Minimal metadata stored for in-flight queries so raw responses can be converted back to [`AnalysisUpdate`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RequestMeta {
     pub request_id: RequestId,
@@ -364,7 +364,7 @@ pub struct RequestMeta {
 }
 
 impl RequestMeta {
-    /// 按 [`AnalysisQuery::from_request`] 的默认设置（黑方视角）生成元数据。
+    /// Build metadata using the default settings of [`AnalysisQuery::from_request`] (Black's perspective).
     pub const fn from_request(request_id: RequestId, req: &AnalyzeRequest) -> Self {
         Self {
             request_id,
@@ -377,19 +377,19 @@ impl RequestMeta {
     }
 }
 
-/// 按判别字段将 KataGo stdout 单行 JSON 分派解析为 [`WireResponse`]。
+/// Dispatch and parse a line of KataGo stdout JSON into [`WireResponse`] based on its discriminator field.
 pub fn parse_response_line(line: &str) -> Result<WireResponse, ClientError> {
     let trimmed = line.trim();
     if trimmed.is_empty() {
         return Err(ClientError::InvalidResponse {
-            reason: "响应行为空".to_string(),
+            reason: "Response line is empty".to_string(),
         });
     }
 
     let value: Value = serde_json::from_str(trimmed)?;
     let Some(obj) = value.as_object() else {
         return Err(ClientError::InvalidResponse {
-            reason: "KataGo 响应顶层必须是 JSON 对象".to_string(),
+            reason: "KataGo response must be a top-level JSON object".to_string(),
         });
     };
 
@@ -409,13 +409,16 @@ pub fn parse_response_line(line: &str) -> Result<WireResponse, ClientError> {
 }
 
 impl AnalysisResponse {
-    /// 校验响应 `id`、GTP 坐标与浮点有效性，并按 `meta.perspective` 统一换算为**黑方视角**。
-    /// 候选选点按 `order` 升序稳定排列。
+    /// Validate the response `id`, GTP coordinates, and floating-point values; normalize to **Black's perspective** using `meta.perspective`.
+    /// Stable-sort candidate moves by ascending `order`.
     pub fn into_update(&self, meta: RequestMeta) -> Result<AnalysisUpdate, ClientError> {
         let expected_id = meta.request_id.to_wire_id();
         if self.id != expected_id {
             return Err(ClientError::InvalidResponse {
-                reason: format!("响应 id 不匹配：期望 {expected_id:?}，实际 {:?}", self.id),
+                reason: format!(
+                    "Response id mismatch: expected {expected_id:?}, got {:?}",
+                    self.id
+                ),
             });
         }
         validate_board_size(meta.board_x, meta.board_y)?;
@@ -475,7 +478,7 @@ impl AnalysisResponse {
 fn validate_finite_komi(komi: f32) -> Result<f32, ClientError> {
     if !komi.is_finite() {
         return Err(ClientError::InvalidRequest {
-            reason: format!("贴目 komi 必须为有限浮点数，实际为 {komi}"),
+            reason: format!("Komi must be a finite floating-point number, got {komi}"),
         });
     }
     Ok(if komi == 0.0 { 0.0 } else { komi })
@@ -484,7 +487,9 @@ fn validate_finite_komi(komi: f32) -> Result<f32, ClientError> {
 fn validate_positive_seconds(field: &str, seconds: f64) -> Result<(), ClientError> {
     if !seconds.is_finite() || seconds <= 0.0 {
         return Err(ClientError::InvalidRequest {
-            reason: format!("{field} 必须为大于 0 的有限浮点数，实际为 {seconds}"),
+            reason: format!(
+                "{field} must be a finite floating-point number greater than 0, got {seconds}"
+            ),
         });
     }
     Ok(())
@@ -494,7 +499,7 @@ fn serialize_json_line<T: Serialize>(payload: &T) -> Result<String, ClientError>
     let line = serde_json::to_string(payload)?;
     if line.contains('\n') || line.contains('\r') {
         return Err(ClientError::InvalidRequest {
-            reason: "序列化后的 JSON 包含未转义换行符".to_string(),
+            reason: "Serialized JSON contains an unescaped line break".to_string(),
         });
     }
     Ok(line)
@@ -509,7 +514,7 @@ fn require_finite(field: &str, value: f64) -> Result<f64, ClientError> {
         Ok(value)
     } else {
         Err(ClientError::InvalidResponse {
-            reason: format!("字段 {field} 不是有限浮点数：{value}"),
+            reason: format!("Field {field} is not a finite floating-point number: {value}"),
         })
     }
 }

@@ -126,7 +126,7 @@ fn write_node(
     Ok(())
 }
 
-/// 将棋谱树以迭代方式序列化为 SGF FF[4] 文本（仅输出存活节点，保留分支顺序）。
+/// Serialize a game tree iteratively as SGF FF[4] text (including only live nodes and preserving branch order).
 pub fn export_sgf(tree: &GameTree) -> Result<String, CoreError> {
     validate_board_size(tree.info.board_x, tree.info.board_y)?;
     let root_id = tree.root();
@@ -180,7 +180,7 @@ pub fn export_sgf(tree: &GameTree) -> Result<String, CoreError> {
 }
 
 impl GameTree {
-    /// 将当前棋谱树导出为 SGF FF[4] 文本。
+    /// Export the current game tree as SGF FF[4] text.
     pub fn to_sgf(&self) -> Result<String, CoreError> {
         export_sgf(self)
     }

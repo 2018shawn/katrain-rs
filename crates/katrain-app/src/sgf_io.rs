@@ -11,14 +11,14 @@ const MAX_PLAYER_SEGMENT_CHARS: usize = 32;
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// 从磁盘或文本解析得到的首局棋谱及其摘要统计。
+/// First game parsed from a file or text, with summary statistics.
 pub struct LoadedSgf {
     pub tree: GameTree,
     pub game_count: usize,
     pub node_count: usize,
 }
 
-/// 展示在底栏的文件操作结果提示。
+/// File-operation notice displayed in the status bar.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileNotice {
     pub text: String,
@@ -41,7 +41,7 @@ impl FileNotice {
     }
 }
 
-/// 全局文件操作快捷键。
+/// Global file-operation shortcut.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileShortcut {
     Open,
@@ -49,22 +49,22 @@ pub enum FileShortcut {
     SaveAs,
 }
 
-/// 弹出系统原生「打开 SGF」文件对话框。
+/// Open the native "Open SGF" file dialog.
 pub fn pick_open_path(initial_dir: Option<&Path>) -> Option<PathBuf> {
     let mut dialog = FileDialog::new()
-        .set_title("打开 SGF 棋谱")
-        .add_filter("SGF 棋谱", &["sgf", "SGF"]);
+        .set_title("Open SGF Game")
+        .add_filter("SGF games", &["sgf", "SGF"]);
     if let Some(dir) = initial_dir {
         dialog = dialog.set_directory(dir);
     }
     dialog.pick_file()
 }
 
-/// 弹出系统原生「保存 SGF」文件对话框。
+/// Open the native "Save SGF" file dialog.
 pub fn pick_save_path(initial_dir: Option<&Path>, default_name: &str) -> Option<PathBuf> {
     let mut dialog = FileDialog::new()
-        .set_title("保存 SGF 棋谱")
-        .add_filter("SGF 棋谱", &["sgf", "SGF"])
+        .set_title("Save SGF Game")
+        .add_filter("SGF games", &["sgf", "SGF"])
         .set_file_name(default_name);
     if let Some(dir) = initial_dir {
         dialog = dialog.set_directory(dir);
@@ -72,37 +72,41 @@ pub fn pick_save_path(initial_dir: Option<&Path>, default_name: &str) -> Option<
     dialog.save_file()
 }
 
-/// 读取并解析 UTF-8 编码的 SGF 文件（含普通文件检查与体积上限保护）。
+/// Read and parse a UTF-8 SGF file (including regular-file and size-limit checks).
 pub fn read_sgf_file(path: &Path) -> Result<LoadedSgf, String> {
-    let metadata =
-        fs::metadata(path).map_err(|err| format!("无法读取文件 {}：{err}", path.display()))?;
+    let metadata = fs::metadata(path)
+        .map_err(|err| format!("Failed to read file {}: {err}", path.display()))?;
     if !metadata.is_file() {
-        return Err(format!("所选路径不是普通文件：{}", path.display()));
+        return Err(format!(
+            "Selected path is not a regular file: {}",
+            path.display()
+        ));
     }
     if metadata.len() > MAX_SGF_BYTES {
         return Err(format!(
-            "文件 {} 体积超过上限（最大 {} MiB）",
+            "File {} exceeds the size limit (maximum {} MiB)",
             path.display(),
             MAX_SGF_BYTES / (1024 * 1024)
         ));
     }
-    let bytes = fs::read(path).map_err(|err| format!("读取文件 {} 失败：{err}", path.display()))?;
+    let bytes =
+        fs::read(path).map_err(|err| format!("Failed to read file {}: {err}", path.display()))?;
     let content = String::from_utf8(bytes).map_err(|err| {
         format!(
-            "文件 {} 不是有效的 UTF-8 编码（首个非法字节偏移 {}）",
+            "File {} is not valid UTF-8 (first invalid byte at offset {})",
             path.display(),
             err.utf8_error().valid_up_to()
         )
     })?;
-    parse_sgf_str(&content).map_err(|err| format!("解析 {} 失败：{err}", path.display()))
+    parse_sgf_str(&content).map_err(|err| format!("Failed to parse {}: {err}", path.display()))
 }
 
-/// 解析 SGF 文本集合并取出第 1 局。
+/// Parse an SGF collection and return the first game.
 pub fn parse_sgf_str(content: &str) -> Result<LoadedSgf, String> {
     let trees = parse_sgf_collection(content).map_err(|err| err.to_string())?;
     let game_count = trees.len();
     let Some(tree) = trees.into_iter().next() else {
-        return Err("文件中未包含任何棋谱".to_string());
+        return Err("File contains no games".to_string());
     };
     let node_count = count_live_nodes(&tree);
     Ok(LoadedSgf {
@@ -112,9 +116,10 @@ pub fn parse_sgf_str(content: &str) -> Result<LoadedSgf, String> {
     })
 }
 
-/// 先序列化再经由同目录短名临时文件原子替换目标文件，避免中途失败损坏原谱或触发文件名过长。
+/// Serialize first, then atomically replace the target using a short-named temporary file in the same directory.
+/// This prevents partial failures from corrupting the original game or exceeding filename limits.
 pub fn write_sgf_file(path: &Path, tree: &GameTree) -> Result<(), String> {
-    let content = export_sgf(tree).map_err(|err| format!("序列化 SGF 失败：{err}"))?;
+    let content = export_sgf(tree).map_err(|err| format!("Failed to serialize SGF: {err}"))?;
     let parent = non_empty_parent(path).unwrap_or_else(|| Path::new("."));
     let pid = std::process::id();
     let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -128,22 +133,25 @@ pub fn write_sgf_file(path: &Path, tree: &GameTree) -> Result<(), String> {
     })();
     if let Err(err) = write_res {
         let _ = fs::remove_file(&tmp_path);
-        return Err(format!("写入临时文件 {} 失败：{err}", tmp_path.display()));
+        return Err(format!(
+            "Failed to write temporary file {}: {err}",
+            tmp_path.display()
+        ));
     }
 
     if let Err(err) = replace_file(&tmp_path, path) {
         let _ = fs::remove_file(&tmp_path);
-        return Err(format!("保存文件 {} 失败：{err}", path.display()));
+        return Err(format!("Failed to save file {}: {err}", path.display()));
     }
     Ok(())
 }
 
-/// 返回非空的父目录路径（避免把相对单文件名的空 `""` 记为上次目录）。
+/// Return a non-empty parent directory (avoid storing `""` as the last directory for a relative filename).
 pub fn non_empty_parent(path: &Path) -> Option<&Path> {
     path.parent().filter(|dir| !dir.as_os_str().is_empty())
 }
 
-/// 优先定位到当前文件所在目录，否则回退到最近一次打开/保存的目录。
+/// Prefer the current file's directory; otherwise use the directory from the most recent open or save.
 pub fn initial_dialog_dir(current_path: Option<&Path>, last_dir: Option<&Path>) -> Option<PathBuf> {
     let from_current = current_path
         .and_then(non_empty_parent)
@@ -153,7 +161,7 @@ pub fn initial_dialog_dir(current_path: Option<&Path>, last_dir: Option<&Path>) 
         .map(Path::to_path_buf)
 }
 
-/// 若保存路径未指定扩展名则自动追加 `.sgf`。
+/// Append `.sgf` if the save path has no extension.
 pub fn ensure_sgf_extension(path: PathBuf) -> PathBuf {
     if path.extension().is_none() && path.file_name().is_some() {
         let mut os = path.into_os_string();
@@ -164,7 +172,7 @@ pub fn ensure_sgf_extension(path: PathBuf) -> PathBuf {
     }
 }
 
-/// 生成保存对话框默认文件名：优先复用当前文件名，其次按黑白对局者清洗拼接。
+/// Generate the default save-dialog filename: reuse the current filename, or sanitize and join the Black and White player names.
 pub fn default_save_filename(info: &GameInfo, current_path: Option<&Path>) -> String {
     if let Some(name) = current_path
         .and_then(Path::file_name)
@@ -191,24 +199,24 @@ pub fn default_save_filename(info: &GameInfo, current_path: Option<&Path>) -> St
     }
 }
 
-/// 提取用于标题栏与状态栏展示的文件名。
+/// Extract the filename for the title bar and status bar.
 pub fn display_file_name(path: &Path) -> String {
     path.file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.display().to_string())
 }
 
-/// 生成带未保存 `*` 标记的主窗口标题。
+/// Generate the main-window title, including `*` when there are unsaved changes.
 pub fn format_window_title(app_title: &str, current_path: Option<&Path>, is_dirty: bool) -> String {
     match (current_path, is_dirty) {
         (None, false) => app_title.to_string(),
-        (None, true) => format!("*未命名 - {app_title}"),
+        (None, true) => format!("*Untitled - {app_title}"),
         (Some(path), false) => format!("{} - {app_title}", display_file_name(path)),
         (Some(path), true) => format!("*{} - {app_title}", display_file_name(path)),
     }
 }
 
-/// 从 `egui` 本帧输入队列中提取并消费首个文件快捷键（`Ctrl/Cmd + O / S / Shift+S`）。
+/// Extract and consume the first file shortcut (`Ctrl/Cmd + O / S / Shift+S`) from this frame's `egui` input queue.
 pub fn take_file_shortcut(input: &mut egui::InputState) -> Option<FileShortcut> {
     let idx = input
         .events
@@ -351,7 +359,7 @@ mod tests {
         assert_eq!(format_window_title("KaTrain-rs", None, false), "KaTrain-rs");
         assert_eq!(
             format_window_title("KaTrain-rs", None, true),
-            "*未命名 - KaTrain-rs"
+            "*Untitled - KaTrain-rs"
         );
         assert_eq!(
             format_window_title("KaTrain-rs", Some(Path::new("/a/b/demo.sgf")), false),
@@ -370,10 +378,10 @@ mod tests {
 
         let mut tree = GameTree::new(GameInfo::default());
         let m1 = tree.play_or_select(Color::Black, Move::Play(Point { x: 15, y: 3 }));
-        tree.get_mut(m1).unwrap().comment = "星位开局".to_string();
+        tree.get_mut(m1).unwrap().comment = "Opening on a star point".to_string();
         write_sgf_file(&target, &tree).unwrap();
 
-        // 覆盖写入并校验无残留临时文件
+        // Verify overwrite behavior and ensure no temporary files remain.
         tree.play_or_select(Color::White, Move::Play(Point { x: 3, y: 15 }));
         write_sgf_file(&target, &tree).unwrap();
 
@@ -387,7 +395,10 @@ mod tests {
         assert_eq!(loaded.game_count, 1);
         assert_eq!(loaded.node_count, 3);
         let first = loaded.tree.get(loaded.tree.root()).unwrap().children[0];
-        assert_eq!(loaded.tree.get(first).unwrap().comment, "星位开局");
+        assert_eq!(
+            loaded.tree.get(first).unwrap().comment,
+            "Opening on a star point"
+        );
 
         let multi = dir.join("collection.sgf");
         fs::write(&multi, "(;SZ[9];B[ee])(;SZ[9];B[cc])").unwrap();

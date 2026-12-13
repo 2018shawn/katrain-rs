@@ -18,7 +18,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
-/// 等待启动阶段 `query_version` 握手回执的默认超时时间。
+/// Default timeout for the startup `query_version` handshake acknowledgment.
 pub const DEFAULT_STARTUP_TIMEOUT: Duration = Duration::from_secs(60);
 
 const READER_CHANNEL_CAPACITY: usize = 128;
@@ -29,17 +29,17 @@ const MAX_ERROR_STDERR_LINES: usize = 8;
 
 type NotifyFn = Arc<dyn Fn() + Send + Sync>;
 
-/// `EngineClient` 运行参数。
+/// `EngineClient` runtime options.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EngineClientConfig {
     pub launch: KataGoLaunchConfig,
-    /// 搜索过程中流式上报中间结果的周期（秒）；`None` 表示仅返回最终结果。
+    /// Interval in seconds for streaming intermediate search results; `None` returns only the final result.
     pub report_during_search_every: Option<f64>,
-    /// 启动后等待 `query_version` 响应的超时时间；首次 OpenCL 调优等长耗时场景可设为 `None`。
+    /// Timeout for the startup `query_version` response; use `None` for long-running tasks such as initial OpenCL tuning.
     pub startup_timeout: Option<Duration>,
-    /// 连续 `AnalyzeNode` 请求的防抖合并窗口；设为 `Duration::ZERO` 表示立即派发。
+    /// Debounce window for consecutive `AnalyzeNode` requests; `Duration::ZERO` dispatches immediately.
     pub debounce_window: Duration,
-    /// 收到新的有效 `AnalyzeNode` 请求时，是否自动取消其他节点的旧在途查询（单焦点复盘默认开启）。
+    /// Whether a new valid `AnalyzeNode` request automatically cancels in-flight queries for other nodes (enabled by default for single-focus review).
     pub cancel_previous_on_analyze: bool,
 }
 
@@ -74,7 +74,7 @@ impl EngineClientConfig {
         self
     }
 
-    /// 校验子进程路径与运行时超时/流式上报参数。
+    /// Validate the child process path and runtime timeout / streaming options.
     pub fn validate(&self) -> Result<(), ClientError> {
         self.launch.validate()?;
         self.validate_runtime_options()
@@ -85,7 +85,7 @@ impl EngineClientConfig {
             Some(seconds) if !seconds.is_finite() || seconds <= 0.0 => {
                 return Err(ClientError::InvalidLaunchConfig {
                     reason: format!(
-                        "report_during_search_every 必须为大于 0 的有限浮点数，实际为 {seconds}"
+                        "report_during_search_every must be a finite floating-point number greater than 0, got {seconds}"
                     ),
                 });
             }
@@ -96,7 +96,8 @@ impl EngineClientConfig {
             .is_some_and(|timeout| timeout.is_zero())
         {
             return Err(ClientError::InvalidLaunchConfig {
-                reason: "startup_timeout 必须大于 0（如需关闭超时请传 None）".to_string(),
+                reason: "startup_timeout must be greater than 0 (pass None to disable the timeout)"
+                    .to_string(),
             });
         }
         Ok(())
@@ -111,10 +112,10 @@ impl EngineClientConfig {
     }
 }
 
-/// 面向 UI / 同步调用方的 KataGo 异步客户端句柄。
+/// KataGo async client handle for the UI and synchronous callers.
 ///
-/// 内部在独立 OS 线程上托管 Tokio 运行时，对外仅暴露非阻塞双向消息收发接口，
-/// 避免在渲染主线程执行阻塞 I/O 或暴露底层进程管道句柄。
+/// Hosts a Tokio runtime on a dedicated OS thread and exposes only non-blocking bidirectional message channels,
+/// avoiding blocking I/O on the rendering thread and keeping process pipe handles private.
 pub struct EngineClient {
     cmd_tx: Option<UnboundedSender<EngineCommand>>,
     event_rx: Receiver<EngineEvent>,
@@ -122,15 +123,15 @@ pub struct EngineClient {
 }
 
 impl EngineClient {
-    /// 校验配置并在独立后台线程启动 KataGo 引擎会话（不注册唤醒回调）。
+    /// Validate the configuration and start a KataGo engine session on a dedicated background thread (without a wake callback).
     pub fn spawn(config: EngineClientConfig) -> Result<Self, ClientError> {
         config.validate()?;
         let launch = config.launch.clone();
         Self::spawn_with_factory(config, None, move || KataGoProcess::spawn(&launch))
     }
 
-    /// 校验配置并启动会话；每次向事件通道成功写入 [`EngineEvent`] 后都会调用 `on_event`
-    /// （供 `katrain-app` 传入 `egui::Context::request_repaint`）。
+    /// Validate the configuration and start a session; call `on_event` each time an [`EngineEvent`] is written successfully
+    /// to the event channel (used by `katrain-app` to call `egui::Context::request_repaint`).
     pub fn spawn_with_notifier<F>(
         config: EngineClientConfig,
         on_event: F,
@@ -186,7 +187,7 @@ impl EngineClient {
                     Ok(rt) => rt,
                     Err(source) => {
                         let _ = init_tx.send(Err(ClientError::Io {
-                            context: "初始化 Tokio 异步运行时",
+                            context: "initialize Tokio async runtime",
                             source,
                         }));
                         return;
@@ -209,7 +210,7 @@ impl EngineClient {
                 });
             })
             .map_err(|source| ClientError::Io {
-                context: "创建 KataGo 后台线程",
+                context: "create KataGo background thread",
                 source,
             })?;
 
@@ -230,38 +231,38 @@ impl EngineClient {
         }
     }
 
-    /// 非阻塞发送一条引擎控制/分析指令。
+    /// Send an engine control or analysis command without blocking.
     pub fn send(&self, command: EngineCommand) -> Result<(), ClientError> {
         let tx = self.cmd_tx.as_ref().ok_or(ClientError::ProcessClosed)?;
         tx.send(command).map_err(|_| ClientError::ProcessClosed)
     }
 
-    /// 提交单节点分析请求的便捷封装。
+    /// Convenience wrapper for submitting a single-node analysis request.
     pub fn analyze_node(&self, request: AnalyzeRequest) -> Result<(), ClientError> {
         self.send(EngineCommand::AnalyzeNode(request))
     }
 
-    /// 取消指定节点全部待发与在途查询的便捷封装。
+    /// Convenience wrapper for cancelling all queued and in-flight queries for a node.
     pub fn cancel_node(&self, node_id: NodeId) -> Result<(), ClientError> {
         self.send(EngineCommand::CancelNode(node_id))
     }
 
-    /// 取消引擎当前全部待发与在途查询并重置节点修订号水位（切换新 SGF 棋谱前应调用）。
+    /// Cancel all queued and in-flight engine queries and reset node revision watermarks (call before switching to a new SGF).
     pub fn cancel_all(&self) -> Result<(), ClientError> {
         self.send(EngineCommand::CancelAll)
     }
 
-    /// 非阻塞尝试取出一条引擎事件（供 UI 主线程每帧调用）。
+    /// Try to receive an engine event without blocking (called each frame by the UI thread).
     pub fn try_recv(&self) -> Result<EngineEvent, TryRecvError> {
         self.event_rx.try_recv()
     }
 
-    /// 在超时窗口内等待下一条引擎事件（适用于集成测试或命令行工具，禁止在 UI 帧回调内调用）。
+    /// Wait for the next engine event until a timeout (for integration tests or command-line tools; do not call from a UI frame callback).
     pub fn recv_timeout(&self, timeout: Duration) -> Result<EngineEvent, RecvTimeoutError> {
         self.event_rx.recv_timeout(timeout)
     }
 
-    /// 非阻塞排空当前通道内已就绪的全部事件。
+    /// Drain all currently available events from the channel without blocking.
     pub fn drain_events(&self) -> Vec<EngineEvent> {
         let mut events = Vec::new();
         while let Ok(event) = self.event_rx.try_recv() {
@@ -270,7 +271,7 @@ impl EngineClient {
         events
     }
 
-    /// 发送 [`EngineCommand::Shutdown`] 并等待后台线程与 KataGo 子进程清理完毕。
+    /// Send [`EngineCommand::Shutdown`] and wait for the background thread and KataGo child process to shut down.
     pub fn shutdown(mut self) {
         self.stop_and_join();
     }
@@ -283,7 +284,7 @@ impl EngineClient {
             return;
         };
         if handle.thread().id() != thread::current().id() && handle.join().is_err() {
-            tracing::error!("KataGo 后台线程异常终止");
+            tracing::error!("KataGo background thread terminated unexpectedly");
         }
     }
 }
@@ -375,12 +376,16 @@ async fn run_session(
     match scheduler.start_handshake() {
         Ok(line) => {
             if writer_tx.send(line).is_err() {
-                fatal_prefix =
-                    Some("无法发送 KataGo 启动握手请求：stdin 写入任务已提前结束".to_string());
+                fatal_prefix = Some(
+                    "Failed to send KataGo startup handshake: stdin writer task exited early"
+                        .to_string(),
+                );
             }
         }
         Err(err) => {
-            fatal_prefix = Some(format!("序列化 KataGo 启动握手请求失败：{err}"));
+            fatal_prefix = Some(format!(
+                "Failed to serialize KataGo startup handshake: {err}"
+            ));
         }
     }
 
@@ -424,7 +429,7 @@ async fn run_session(
                     };
                     if !dispatch_actions(actions, &writer_tx, &emitter) {
                         fatal_prefix = Some(
-                            "向 KataGo 写入队列派发指令失败：stdin 写入任务已结束".to_string(),
+                            "Failed to dispatch command to KataGo write queue: stdin writer task has exited".to_string(),
                         );
                         break;
                     }
@@ -437,7 +442,7 @@ async fn run_session(
                     let actions = scheduler.flush_due(now);
                     if !dispatch_actions(actions, &writer_tx, &emitter) {
                         fatal_prefix = Some(
-                            "向 KataGo 写入队列派发防抖分析请求失败：stdin 写入任务已结束"
+                            "Failed to dispatch debounced analysis request to KataGo write queue: stdin writer task has exited"
                                 .to_string(),
                         );
                         break;
@@ -450,7 +455,7 @@ async fn run_session(
                             let actions = scheduler.on_stdout_line(&line);
                             if !dispatch_actions(actions, &writer_tx, &emitter) {
                                 fatal_prefix = Some(
-                                    "处理 KataGo 响应时写入 stdin 队列失败".to_string(),
+                                    "Failed to write to stdin queue while processing KataGo response".to_string(),
                                 );
                                 break;
                             }
@@ -460,7 +465,7 @@ async fn run_session(
                             emitter.emit(EngineEvent::Error(msg));
                         }
                         Some(ReaderEvent::IoError(err)) => {
-                            fatal_prefix = Some(format!("读取 KataGo stdout 失败：{err}"));
+                            fatal_prefix = Some(format!("Failed to read KataGo stdout: {err}"));
                             break;
                         }
                         None => break,
@@ -477,7 +482,7 @@ async fn run_session(
 
                 () = &mut startup_sleep, if startup_timeout_enabled && !scheduler.is_ready() => {
                     let ms = config.startup_timeout.map_or(0, |d| d.as_millis());
-                    fatal_prefix = Some(format!("等待 KataGo query_version 握手超时（{ms} ms）"));
+                    fatal_prefix = Some(format!("Timed out waiting for KataGo query_version handshake ({ms} ms)"));
                     break;
                 }
             }
@@ -501,18 +506,18 @@ async fn run_session(
                 emitter.emit(EngineEvent::Error(format!("{prefix}{suffix}")));
             } else if !requested_shutdown && !scheduler.is_ready() {
                 emitter.emit(EngineEvent::Error(format!(
-                    "KataGo 在完成启动握手前已退出（exit_code={code:?}）{suffix}"
+                    "KataGo exited before completing the startup handshake (exit_code={code:?}){suffix}"
                 )));
             } else if !requested_shutdown && code != Some(0) {
                 emitter.emit(EngineEvent::Error(format!(
-                    "KataGo 异常退出（exit_code={code:?}）{suffix}"
+                    "KataGo exited unexpectedly (exit_code={code:?}){suffix}"
                 )));
             }
             emitter.emit(EngineEvent::Exited { code });
         }
         Err(err) => {
             let message = match fatal_prefix {
-                Some(prefix) => format!("{prefix}；回收进程失败：{err}{suffix}"),
+                Some(prefix) => format!("{prefix}; failed to reap process: {err}{suffix}"),
                 None => format!("{err}{suffix}"),
             };
             emitter.emit(EngineEvent::Error(message));
@@ -549,10 +554,10 @@ async fn run_reader(
                     ReaderEvent::Line(line)
                 }
                 Ok(StdoutRead::TooLong { limit_bytes }) => ReaderEvent::ProtocolError(format!(
-                    "KataGo 单行 stdout 输出超过上限（{limit_bytes} 字节），已丢弃该行"
+                    "KataGo stdout line exceeded the {limit_bytes}-byte limit and was discarded"
                 )),
                 Ok(StdoutRead::InvalidUtf8) => ReaderEvent::ProtocolError(
-                    "KataGo stdout 包含非法 UTF-8 字节，已丢弃该行".to_string(),
+                    "KataGo stdout contained invalid UTF-8 bytes; discarded the line".to_string(),
                 ),
                 Ok(StdoutRead::Eof) => break,
                 Err(err) => {
@@ -659,7 +664,7 @@ fn format_stderr_suffix(lines: &[String]) -> String {
     if tail.is_empty() {
         String::new()
     } else {
-        format!("；最近 stderr：\n{}", tail.join("\n"))
+        format!("; recent stderr:\n{}", tail.join("\n"))
     }
 }
 
@@ -852,7 +857,7 @@ done
 
         let first = client.recv_timeout(TEST_TIMEOUT).unwrap();
         let EngineEvent::Update(partial) = first else {
-            panic!("期望收到流式中间 Update，实际：{first:?}");
+            panic!("Expected a streaming intermediate Update, got: {first:?}");
         };
         assert_eq!(partial.request_id, RequestId(1));
         assert_eq!(partial.node_id, NodeId(7));
@@ -862,7 +867,7 @@ done
 
         let second = client.recv_timeout(TEST_TIMEOUT).unwrap();
         let EngineEvent::Update(final_update) = second else {
-            panic!("期望收到最终 Update，实际：{second:?}");
+            panic!("Expected a final Update, got: {second:?}");
         };
         assert!(!final_update.is_during_search);
         assert_eq!(final_update.root.visits, 200);
@@ -1026,7 +1031,7 @@ done
             EngineEvent::Update(u) if u.request_id == RequestId(1) && u.node_id == NodeId(5)
         ));
 
-        // 重复提交仍在搜索的完全相同请求应被静默忽略
+        // Repeatedly submitting an identical request that is still running should be silently ignored.
         client.analyze_node(sample_request(NodeId(5))).unwrap();
         client.analyze_node(sample_request(NodeId(5))).unwrap();
 
@@ -1049,7 +1054,7 @@ done
             .lines()
             .filter(|line| line.contains(r#""rules""#))
             .count();
-        assert_eq!(query_count, 2, "实际写入日志：\n{recorded}");
+        assert_eq!(query_count, 2, "Actual write log:\n{recorded}");
     }
 
     #[cfg(unix)]
@@ -1175,7 +1180,9 @@ done
 
         let next = client.recv_timeout(TEST_TIMEOUT).unwrap();
         let EngineEvent::Update(update) = next else {
-            panic!("期望跳过已取消响应并收到 id=3 的 Update，实际：{next:?}");
+            panic!(
+                "Expected the cancelled response to be skipped and an Update for id=3, got: {next:?}"
+            );
         };
         assert_eq!(update.request_id, RequestId(3));
         assert_eq!(update.node_id, NodeId(30));
@@ -1229,7 +1236,7 @@ done
             EngineEvent::Ready
         );
 
-        // 本地参数校验失败不应消耗递增请求编号，也不应关闭会话。
+        // Local validation failures must not consume a request ID or close the session.
         let mut invalid = sample_request(NodeId(1));
         invalid.max_visits = Some(0);
         client.analyze_node(invalid).unwrap();
@@ -1242,7 +1249,7 @@ done
         ));
         assert!(matches!(
             client.recv_timeout(TEST_TIMEOUT).unwrap(),
-            EngineEvent::Error(msg) if msg.contains("解析 KataGo 响应失败")
+            EngineEvent::Error(msg) if msg.contains("Failed to parse KataGo response")
         ));
         assert!(matches!(
             client.recv_timeout(TEST_TIMEOUT).unwrap(),
@@ -1298,7 +1305,7 @@ done
 
         assert!(matches!(
             client.recv_timeout(TEST_TIMEOUT).unwrap(),
-            EngineEvent::Error(msg) if msg.contains("握手超时")
+            EngineEvent::Error(msg) if msg.contains("Timed out waiting for KataGo query_version handshake")
         ));
         assert_eq!(
             client.recv_timeout(TEST_TIMEOUT).unwrap(),

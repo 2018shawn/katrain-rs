@@ -3,14 +3,14 @@ use crate::position::Position;
 use crate::tree::{GameNode, GameTree, NodeId};
 use crate::types::Color;
 
-/// 从根节点沿唯一路径重放至 `target`，返回该节点的完整局面状态。
+/// Replay the unique path from the root to `target` and return the complete position at that node.
 ///
-/// 单节点应用顺序：
-/// 1. 批量应用固定摆子 `AB` / `AW`（均为空时保留既有简单劫点）。
-/// 2. 根节点满足固定让子条件（`HA >= 2`、存在黑方摆子且无白方摆子）且未显式指定 `PL` 时，
-///    默认切换为白先；无根摆子的自由让子局保持黑先。
-/// 3. 若节点包含落子或停一手，调用 `Position::play_as` 执行（兼容同色连下）。
-/// 4. 若节点显式声明 `PL`，覆盖该节点后的下一手行棋方。
+/// Apply each node in this order:
+/// 1. Apply setup stones `AB` / `AW` in batches (preserve the current simple-ko point if both are empty).
+/// 2. If the root has fixed handicap stones (`HA >= 2`, at least one black stone, and no white stones)
+///    and no explicit `PL`, set White to play; free-handicap games without root setup stones remain Black to play.
+/// 3. If the node contains a move or pass, apply it with `Position::play_as` (supporting consecutive moves by the same color).
+/// 4. If the node explicitly declares `PL`, override the next player after applying the node.
 pub fn replay_position(tree: &GameTree, target: NodeId) -> Result<Position, CoreError> {
     let path = tree.path_from_root(target);
     if path.is_empty() {
@@ -52,12 +52,12 @@ fn apply_node(
 }
 
 impl GameTree {
-    /// 重建指定节点的完整对局局面（含棋盘、行棋方、简单劫点与累计提子数）。
+    /// Rebuild the complete position at the specified node, including the board, next player, simple-ko point, and capture totals.
     pub fn position_at(&self, target: NodeId) -> Result<Position, CoreError> {
         replay_position(self, target)
     }
 
-    /// 重建当前游标 `current()` 所在节点的完整对局局面。
+    /// Rebuild the complete position at the node pointed to by `current()`.
     pub fn current_position(&self) -> Result<Position, CoreError> {
         replay_position(self, self.current())
     }

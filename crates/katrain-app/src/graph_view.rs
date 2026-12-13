@@ -42,22 +42,22 @@ const SCORE_AXIS_COLOR: Color32 = Color32::from_rgb(136, 209, 162);
 const X_AXIS_COLOR: Color32 = Color32::from_rgb(148, 156, 170);
 const BASELINE_COLOR: Color32 = Color32::from_rgb(112, 122, 138);
 
-/// 恶手分级色阶（与 `#21` 选点圆圈后三档保持一致）。
+/// Severity colors, matching the final three candidate-marker tiers in `#21`.
 const COLOR_INACCURACY: Color32 = Color32::from_rgb(228, 122, 48);
 const COLOR_MISTAKE: Color32 = Color32::from_rgb(222, 86, 44);
 const COLOR_BLUNDER: Color32 = Color32::from_rgb(214, 62, 66);
 
-/// 单手着法的损目与胜率损失（已按实际行棋方换算，始终非负）。
+/// Score and win-rate loss for a move (converted for the player who made the move; always non-negative).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MoveLoss {
-    /// 相对父节点局面的目数损失（始终 `>= 0.0`）。
+    /// Score loss relative to the parent position (always `>= 0.0`).
     pub score_loss: f64,
-    /// 相对父节点局面的胜率损失（`0.0..=1.0`）。
+    /// Win-rate loss relative to the parent position (`0.0..=1.0`).
     pub winrate_loss: f64,
     pub severity: MoveSeverity,
 }
 
-/// 恶手严重程度分级（阈值对齐 `#21` 的 `2.2 / 3.2 / 4.8` 目）。
+/// Move severity levels (thresholds match the `2.2 / 3.2 / 4.8` point tiers in `#21`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum MoveSeverity {
     Normal,
@@ -86,9 +86,9 @@ impl MoveSeverity {
     pub const fn label(self) -> Option<&'static str> {
         match self {
             Self::Normal => None,
-            Self::Inaccuracy => Some("缓手"),
-            Self::Mistake => Some("问题手"),
-            Self::Blunder => Some("恶手"),
+            Self::Inaccuracy => Some("Inaccuracy"),
+            Self::Mistake => Some("Mistake"),
+            Self::Blunder => Some("Blunder"),
         }
     }
 
@@ -102,7 +102,7 @@ impl MoveSeverity {
     }
 }
 
-/// 比较父节点与当前节点的黑方视角根节点评估，计算实际落子方的目差与胜率损失。
+/// Compare parent and current root evaluations from Black's perspective and calculate score and win-rate loss for the player who moved.
 pub fn evaluate_move_loss(
     node: &GameNode,
     parent_analysis: Option<&AnalysisUpdate>,
@@ -118,7 +118,7 @@ pub fn evaluate_move_loss(
     {
         return None;
     }
-    // 防止尚未补齐 `initial_player` 的空手顺异常局面导致父节点行棋方错位误报恶手。
+    // Avoid false blunder reports when an empty move sequence has a mismatched parent player because `initial_player` is not yet populated.
     if parent.current_player != color {
         return None;
     }
@@ -136,22 +136,22 @@ pub fn evaluate_move_loss(
     })
 }
 
-/// 格式化单手失目摘要，供折线图与分支树悬停提示复用（消除 `-0.0`）。
+/// Format a move-loss summary for graph and variation-tree tooltips (normalizing `-0.0`).
 pub fn format_move_loss_summary(loss: MoveLoss) -> String {
     let score = round_tenth_non_negative(loss.score_loss);
     let wr_pct = round_tenth_non_negative(loss.winrate_loss * 100.0);
     let wr_part = if wr_pct > 0.0 {
-        format!("胜率 -{wr_pct:.1}%")
+        format!("Win rate -{wr_pct:.1}%")
     } else {
-        "胜率 0.0%".to_string()
+        "Win rate 0.0%".to_string()
     };
     match loss.severity.label() {
-        Some(tag) => format!("本手失 {score:.1} 目（{wr_part} · {tag}）"),
-        None => format!("本手失 {score:.1} 目（{wr_part}）"),
+        Some(tag) => format!("Loss {score:.1} pts ({wr_part} · {tag})"),
+        None => format!("Loss {score:.1} pts ({wr_part})"),
     }
 }
 
-/// 按指定视角格式化胜率与目差简报（折叠 `-0.0`），供折线图、对局信息卡与分支树提示复用。
+/// Format win rate and score lead for the specified perspective (normalizing `-0.0`) for the graph, game info card, and variation-tree tooltips.
 pub fn format_eval_brief(black_winrate: f64, black_score_lead: f64, perspective: Color) -> String {
     let view = perspective_label(perspective);
     let win_ratio = side_winrate(black_winrate, perspective);
@@ -161,10 +161,10 @@ pub fn format_eval_brief(black_winrate: f64, black_score_lead: f64, perspective:
         0.0
     };
     let display_lead = round_signed_tenth(side_score(black_score_lead, perspective));
-    format!("{view}胜率 {win_pct:.1}% · {view}目差 {display_lead:+.1}")
+    format!("{view} win rate {win_pct:.1}% · {view} score {display_lead:+.1}")
 }
 
-/// 胜率/目差双折线图面板的显示开关状态。
+/// Display toggles for the win-rate / score dual-line graph.
 pub struct GraphViewState {
     pub show_winrate: bool,
     pub show_score: bool,
@@ -182,8 +182,8 @@ impl Default for GraphViewState {
 }
 
 impl GraphViewState {
-    /// 渲染标题栏、曲线开关、上下恶手快跳按钮与 `egui_plot` 双折线图；
-    /// 用户点击图面或恶手跳转按钮时返回目标 `NodeId`。
+    /// Render the title bar, line toggles, previous/next flagged-move buttons, and the `egui_plot` dual-line graph.
+    /// Return the target `NodeId` when the user clicks the graph or a flagged-move navigation button.
     pub fn show<'a, F>(
         &mut self,
         ui: &mut Ui,
@@ -226,22 +226,22 @@ impl GraphViewState {
 
         let mut selected = None;
         ui.horizontal(|ui| {
-            ui.strong("评估曲线");
+            ui.strong("Evaluation Graph");
             let can_disable = self.show_winrate && self.show_score;
             series_toggle(
                 ui,
-                "胜率",
+                "Win Rate",
                 WINRATE_COLOR,
                 &mut self.show_winrate,
                 can_disable,
             );
-            series_toggle(ui, "目差", SCORE_COLOR, &mut self.show_score, can_disable);
+            series_toggle(ui, "Score", SCORE_COLOR, &mut self.show_score, can_disable);
             perspective_toggle(ui, &mut self.perspective);
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let next_hint = next_flagged.and_then(|step| samples.get(step)).map_or_else(
-                    || "后方暂无缓手/恶手（>= 2.2 目）".to_string(),
-                    |sample| format!("跳至下一处标记：第 {} 手", sample.depth),
+                    || "No inaccuracy or worse ahead (>= 2.2 pts)".to_string(),
+                    |sample| format!("Jump to next flagged move: {}", sample.depth),
                 );
                 if ui
                     .add_enabled(next_flagged.is_some(), egui::Button::new("›").small())
@@ -255,8 +255,8 @@ impl GraphViewState {
                 }
 
                 let prev_hint = prev_flagged.and_then(|step| samples.get(step)).map_or_else(
-                    || "前方暂无缓手/恶手（>= 2.2 目）".to_string(),
-                    |sample| format!("跳至上一处标记：第 {} 手", sample.depth),
+                    || "No inaccuracy or worse behind (>= 2.2 pts)".to_string(),
+                    |sample| format!("Jump to previous flagged move: {}", sample.depth),
                 );
                 if ui
                     .add_enabled(prev_flagged.is_some(), egui::Button::new("‹").small())
@@ -271,7 +271,7 @@ impl GraphViewState {
 
                 if !flagged_steps.is_empty() {
                     ui.colored_label(COLOR_MISTAKE, format!("● {}", flagged_steps.len()))
-                        .on_hover_text("当前线路中失目 >= 2.2 目的缓手 / 问题手 / 恶手数量");
+                        .on_hover_text("Number of inaccuracies, mistakes, and blunders with >= 2.2 points lost on the current line");
                 }
             });
         });
@@ -316,7 +316,7 @@ impl GraphViewState {
             if !loss.severity.is_flagged() {
                 continue;
             }
-            // 优先贴合目差曲线（恶手按目差损失分级），仅开启胜率时回退贴合胜率曲线。
+            // Prefer the score curve (severity is based on score loss); use win rate only when the score curve is disabled.
             let y = if self.show_score {
                 sample
                     .black_score_lead
@@ -596,7 +596,7 @@ impl GraphViewState {
                         data_rect.center(),
                         Align2::CENTER_CENTER,
                         format!(
-                            "开启分析后显示{}方胜率与目差曲线",
+                            "Enable analysis to display {}'s win-rate and score curves",
                             perspective_label(perspective)
                         ),
                         FontId::proportional(11.0_f32),
@@ -1025,11 +1025,11 @@ fn series_toggle(ui: &mut Ui, label: &str, color: Color32, active: &mut bool, ca
         .fill(fill)
         .stroke(Stroke::new(1.0_f32, stroke_color));
     let hint = if *active && !can_disable {
-        "至少保留一条曲线"
+        "At least one curve must remain enabled"
     } else if *active {
-        "点击隐藏该曲线"
+        "Click to hide this curve"
     } else {
-        "点击显示该曲线"
+        "Click to show this curve"
     };
     if ui.add(button).on_hover_text(hint).clicked() && (!*active || can_disable) {
         *active = !*active;
@@ -1039,18 +1039,18 @@ fn series_toggle(ui: &mut Ui, label: &str, color: Color32, active: &mut bool, ca
 fn perspective_toggle(ui: &mut Ui, perspective: &mut Color) {
     let (label, text_color, fill, stroke_color, hint) = match *perspective {
         Color::Black => (
-            "● 黑",
+            "● Black",
             Color32::from_rgb(241, 245, 249),
             Color32::from_rgb(32, 36, 44),
             Color32::from_rgb(138, 146, 160),
-            "当前：黑方视角（中线上方为黑优），点击切换到白方视角",
+            "Current: Black's perspective (above the midpoint favors Black); click to switch to White's perspective",
         ),
         Color::White => (
-            "○ 白",
+            "○ White",
             Color32::from_rgb(244, 243, 239),
             Color32::from_rgba_unmultiplied(236, 234, 228, 38),
             Color32::from_rgb(220, 217, 210),
-            "当前：白方视角（中线上方为白优），点击切换到黑方视角",
+            "Current: White's perspective (above the midpoint favors White); click to switch to Black's perspective",
         ),
     };
     let button = egui::Button::new(RichText::new(label).color(text_color).small())
@@ -1066,8 +1066,8 @@ fn perspective_toggle(ui: &mut Ui, perspective: &mut Color) {
 
 const fn perspective_label(color: Color) -> &'static str {
     match color {
-        Color::Black => "黑",
-        Color::White => "白",
+        Color::Black => "Black",
+        Color::White => "White",
     }
 }
 
@@ -1086,18 +1086,18 @@ fn format_sample_tooltip(
     perspective: Color,
 ) -> String {
     let header = if sample.is_root {
-        "根节点（开局）".to_string()
+        "Root (start)".to_string()
     } else if let Some((color, mv)) = sample.play {
         let side = perspective_label(color);
         let coord = match mv {
-            Move::Pass => "停一手".to_string(),
+            Move::Pass => "Pass".to_string(),
             Move::Play(point) => point
                 .to_gtp(board_x, board_y)
                 .unwrap_or_else(|_| format!("({}, {})", point.x, point.y)),
         };
-        format!("第 {} 手 · {side} {coord}", sample.depth)
+        format!("Move {} · {side} {coord}", sample.depth)
     } else {
-        format!("第 {} 步 · 摆子/空节点", sample.depth)
+        format!("Node {} · setup / empty node", sample.depth)
     };
 
     let mut lines = vec![header];
@@ -1105,14 +1105,14 @@ fn format_sample_tooltip(
         (Some(wr), Some(lead)) => {
             let eval = format_eval_brief(wr, lead, perspective);
             let phase = if sample.is_during_search {
-                " · 搜索中"
+                " · searching"
             } else {
                 ""
             };
             lines.push(format!("{eval} · visits {}{phase}", sample.visits));
         }
         _ => {
-            lines.push("暂未分析（点击跳转）".to_string());
+            lines.push("Not analyzed (click to navigate)".to_string());
         }
     }
     if let Some(loss) = sample.move_loss {
@@ -1315,7 +1315,10 @@ mod tests {
             winrate_loss: 0.0002,
             severity: MoveSeverity::Normal,
         };
-        assert_eq!(format_move_loss_summary(mild), "本手失 0.0 目（胜率 0.0%）");
+        assert_eq!(
+            format_move_loss_summary(mild),
+            "Loss 0.0 pts (Win rate 0.0%)"
+        );
 
         let blunder = MoveLoss {
             score_loss: 5.44,
@@ -1324,7 +1327,7 @@ mod tests {
         };
         assert_eq!(
             format_move_loss_summary(blunder),
-            "本手失 5.4 目（胜率 -16.8% · 恶手）"
+            "Loss 5.4 pts (Win rate -16.8% · Blunder)"
         );
     }
 
@@ -1343,10 +1346,10 @@ mod tests {
             move_loss: None,
         };
         let black_tip = format_sample_tooltip(&sample, 19, 19, Color::Black);
-        assert!(black_tip.contains("黑胜率 62.5% · 黑目差 +2.4 · visits 300"));
+        assert!(black_tip.contains("Black win rate 62.5% · Black score +2.4 · visits 300"));
 
         let white_tip = format_sample_tooltip(&sample, 19, 19, Color::White);
-        assert!(white_tip.contains("白胜率 37.5% · 白目差 -2.4 · visits 300"));
+        assert!(white_tip.contains("White win rate 37.5% · White score -2.4 · visits 300"));
 
         assert!(round_signed_tenth(side_score(0.0, Color::White)).is_sign_positive());
         assert_eq!(format!("{:+.1}", round_signed_tenth(-0.04)), "+0.0");

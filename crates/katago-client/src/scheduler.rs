@@ -7,12 +7,12 @@ use go_core::NodeId;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-/// 快速翻谱时合并连续 `AnalyzeNode` 请求的默认防抖窗口。
+/// Default debounce window for merging consecutive `AnalyzeNode` requests during rapid navigation.
 pub const DEFAULT_DEBOUNCE_WINDOW: Duration = Duration::from_millis(80);
 
 const STARTUP_CONTROL_ID: &str = "ctrl-startup";
 
-/// 调度状态机运行策略（由 `EngineClientConfig` 构造）。
+/// Scheduler state-machine policy (created from `EngineClientConfig`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct SchedulerConfig {
     pub(crate) report_during_search_every: Option<f64>,
@@ -20,7 +20,7 @@ pub(crate) struct SchedulerConfig {
     pub(crate) cancel_previous_on_analyze: bool,
 }
 
-/// 纯状态机产出的副作用指令，由 `client` 异步会话循环执行。
+/// Side-effect commands produced by the state machine and executed by the async session loop in `client`.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum SchedulerAction {
     SendLine(String),
@@ -40,13 +40,13 @@ struct InFlightEntry {
     last_emitted_visits: Option<u32>,
 }
 
-/// 纯同步 KataGo 查询调度状态机。
+/// Synchronous state machine for scheduling KataGo queries.
 ///
-/// 集中管理：
-/// - 快速翻谱防抖合并（相同待发请求不重置截止时间，避免饥饿）
-/// - 待发与在途完全等价请求去重（已完成请求允许显式重算）
-/// - 单焦点抢占取消（默认切到新请求时立即终止旧在途查询）
-/// - `RequestId` 存活表 + 当前焦点 `active_request` + 每节点 `node_revision` 单调水位三重防串位
+/// Coordinates:
+/// - Debouncing during rapid navigation (identical pending requests do not reset their deadlines, avoiding starvation).
+/// - Deduplication of equivalent pending and in-flight requests (completed requests can be explicitly recomputed).
+/// - Single-focus preemption (by default, a new request immediately terminates the old in-flight query).
+/// - Three stale-response guards: live `RequestId` set, focused `active_request`, and per-node `node_revision` watermarks.
 pub(crate) struct QueryScheduler {
     config: SchedulerConfig,
     ready: bool,
@@ -76,17 +76,17 @@ impl QueryScheduler {
         self.ready
     }
 
-    /// 构造启动阶段的 `query_version` 握手 JSON 行。
+    /// Build the startup `query_version` handshake JSON line.
     pub(crate) fn start_handshake(&self) -> Result<String, ClientError> {
         ActionRequest::query_version(STARTUP_CONTROL_ID).to_json_line()
     }
 
-    /// 返回当前最早到期的防抖截止时刻；若无待派发请求则返回 `None`。
+    /// Return the earliest pending debounce deadline, or `None` if no request is queued.
     pub(crate) fn next_deadline(&self) -> Option<Instant> {
         self.pending.iter().map(|entry| entry.deadline).min()
     }
 
-    /// 接收一条分析请求：执行修订号校验、去重、参数预校验、必要取消以及防抖入队/立即派发。
+    /// Accept an analysis request: validate its revision, deduplicate it, validate parameters, cancel as needed, and debounce or dispatch immediately.
     pub(crate) fn on_analyze(&mut self, req: AnalyzeRequest, now: Instant) -> Vec<SchedulerAction> {
         let mut actions = Vec::new();
 
@@ -94,7 +94,7 @@ impl QueryScheduler {
             tracing::debug!(
                 node_id = req.node_id.0,
                 node_revision = req.node_revision,
-                "忽略低于当前水位的过期分析请求"
+                "Ignoring stale analysis request below the current watermark"
             );
             return actions;
         }
@@ -103,12 +103,12 @@ impl QueryScheduler {
             tracing::debug!(
                 node_id = req.node_id.0,
                 node_revision = req.node_revision,
-                "跳过与待发或正在分析局面一致的重复请求"
+                "Skipping duplicate request matching a pending or in-flight position"
             );
             return actions;
         }
 
-        // 先做协议转换预校验，避免非法请求误取消当前有效搜索或抬高节点水位。
+        // Validate protocol conversion first so an invalid request cannot cancel an active search or advance the node watermark.
         let provisional_id = RequestId(self.next_request_id);
         let line = match self.build_query_line(provisional_id, &req) {
             Ok(line) => line,
@@ -141,7 +141,7 @@ impl QueryScheduler {
         actions
     }
 
-    /// 派发所有在 `now` 时刻（含）到期的防抖请求，按截止时间升序编号写出。
+    /// Dispatch all debounced requests due at or before `now`, ordered by deadline.
     pub(crate) fn flush_due(&mut self, now: Instant) -> Vec<SchedulerAction> {
         if self.pending.is_empty() {
             return Vec::new();
@@ -165,7 +165,7 @@ impl QueryScheduler {
                 tracing::debug!(
                     node_id = entry.request.node_id.0,
                     node_revision = entry.request.node_revision,
-                    "防抖到期时节点修订号已过期，跳过派发"
+                    "Skipping dispatch because the node revision expired before the debounce deadline"
                 );
                 continue;
             }
@@ -180,7 +180,7 @@ impl QueryScheduler {
         actions
     }
 
-    /// 取消指定节点的待发防抖项（静默移除）及全部在途查询（发送 `terminate`）。
+    /// Cancel a node's pending debounced request (remove silently) and all in-flight queries (send `terminate`).
     pub(crate) fn on_cancel_node(&mut self, node_id: NodeId) -> Vec<SchedulerAction> {
         self.pending
             .retain(|entry| entry.request.node_id != node_id);
@@ -189,10 +189,10 @@ impl QueryScheduler {
         actions
     }
 
-    /// 取消全部待发与在途查询并发送 `terminate_all`。
+    /// Cancel all pending and in-flight queries and send `terminate_all`.
     ///
-    /// 同时清空 `node_watermarks`，以便复用同一 KataGo 进程加载新 SGF（节点修订号从 0 重新计数）
-    /// 时不会误拦截新棋谱请求；旧棋谱迟到回包仍会被单调递增的 `RequestId` 过滤丢弃。
+    /// Also clear `node_watermarks` so a reused KataGo process can load a new SGF whose node revisions restart at 0.
+    /// Late responses from the previous game are still discarded using monotonically increasing `RequestId`s.
     pub(crate) fn on_cancel_all(&mut self) -> Vec<SchedulerAction> {
         self.pending.clear();
         self.in_flight.clear();
@@ -206,15 +206,15 @@ impl QueryScheduler {
         }
     }
 
-    /// 解析并处理 KataGo 单行 `stdout` 输出。
+    /// Parse and handle one line of KataGo `stdout`.
     pub(crate) fn on_stdout_line(&mut self, line: &str) -> Vec<SchedulerAction> {
         let mut actions = Vec::new();
         let wire = match parse_response_line(line) {
             Ok(wire) => wire,
             Err(err) => {
-                tracing::warn!(raw_line = %line, "解析 KataGo 输出行失败：{err}");
+                tracing::warn!(raw_line = %line, "Failed to parse KataGo output line: {err}");
                 actions.push(SchedulerAction::Emit(EngineEvent::Error(format!(
-                    "解析 KataGo 响应失败：{err}"
+                    "Failed to parse KataGo response: {err}"
                 ))));
                 return actions;
             }
@@ -227,7 +227,7 @@ impl QueryScheduler {
                     tracing::info!(
                         version = ack.version.as_deref().unwrap_or("unknown"),
                         git_hash = ack.git_hash.as_deref().unwrap_or("unknown"),
-                        "KataGo Analysis Engine 已就绪"
+                        "KataGo Analysis Engine is ready"
                     );
                     actions.push(SchedulerAction::Emit(EngineEvent::Ready));
                 } else {
@@ -235,18 +235,18 @@ impl QueryScheduler {
                         id = %ack.id,
                         action = %ack.action,
                         terminate_id = ?ack.terminate_id,
-                        "收到 KataGo 控制指令回执"
+                        "Received KataGo control-command acknowledgment"
                     );
                 }
             }
             WireResponse::Analysis(resp) => {
                 let Some(req_id) = RequestId::from_wire_id(&resp.id) else {
-                    tracing::debug!(id = %resp.id, "忽略非请求编号格式的分析响应");
+                    tracing::debug!(id = %resp.id, "Ignoring analysis response with a non-request ID format");
                     return actions;
                 };
                 if self.config.cancel_previous_on_analyze && self.active_request != Some(req_id) {
                     self.remove_in_flight(req_id);
-                    tracing::debug!(id = %resp.id, "忽略非当前焦点请求的分析响应");
+                    tracing::debug!(id = %resp.id, "Ignoring analysis response for a request that is not currently focused");
                     return actions;
                 }
                 let Some((meta, node_id, node_revision, last_visits)) =
@@ -259,7 +259,7 @@ impl QueryScheduler {
                         )
                     })
                 else {
-                    tracing::debug!(id = %resp.id, "忽略未知或已取消的分析响应");
+                    tracing::debug!(id = %resp.id, "Ignoring unknown or cancelled analysis response");
                     return actions;
                 };
                 if self.is_stale_revision(node_id, node_revision) {
@@ -268,7 +268,7 @@ impl QueryScheduler {
                         id = %resp.id,
                         node_id = node_id.0,
                         node_revision,
-                        "忽略已过期节点修订号的分析响应"
+                        "Ignoring analysis response with an expired node revision"
                     );
                     return actions;
                 }
@@ -285,7 +285,7 @@ impl QueryScheduler {
                                 id = %update.request_id.0,
                                 visits = update.root.visits,
                                 prev_visits = ?last_visits,
-                                "忽略 visits 回退的流式中间分析响应"
+                                "Ignoring streaming intermediate analysis response with a regressed visit count"
                             );
                             return actions;
                         }
@@ -298,9 +298,9 @@ impl QueryScheduler {
                         actions.push(SchedulerAction::Emit(EngineEvent::Update(update)));
                     }
                     Err(err) => {
-                        tracing::warn!(id = %req_id.0, "转换 KataGo 分析响应失败：{err}");
+                        tracing::warn!(id = %req_id.0, "Failed to convert KataGo analysis response: {err}");
                         actions.push(SchedulerAction::Emit(EngineEvent::Error(format!(
-                            "转换 KataGo 分析响应失败：{err}"
+                            "Failed to convert KataGo analysis response: {err}"
                         ))));
                     }
                 }
@@ -312,14 +312,14 @@ impl QueryScheduler {
                 tracing::debug!(
                     id = %no_res.id,
                     turn_number = no_res.turn_number,
-                    "KataGo 返回 noResults"
+                    "KataGo returned noResults"
                 );
             }
             WireResponse::Warning(warn) => {
                 tracing::warn!(
                     id = ?warn.id,
                     field = ?warn.field,
-                    "KataGo 警告：{}",
+                    "KataGo warning: {}",
                     warn.warning
                 );
             }
@@ -330,7 +330,7 @@ impl QueryScheduler {
                         tracing::debug!(
                             id = %req_id.0,
                             error = %err.error,
-                            "忽略已取消或已结束请求的 KataGo 错误响应"
+                            "Ignoring KataGo error response for a cancelled or completed request"
                         );
                         return actions;
                     }
@@ -490,11 +490,14 @@ fn normalize_f32_bits(value: f32) -> u32 {
 fn format_wire_error(err: &ErrorResponse) -> String {
     match (err.id.as_deref(), err.field.as_deref()) {
         (Some(id), Some(field)) => {
-            format!("KataGo 返回错误（id={id}, field={field}）：{}", err.error)
+            format!(
+                "KataGo returned an error (id={id}, field={field}): {}",
+                err.error
+            )
         }
-        (Some(id), None) => format!("KataGo 返回错误（id={id}）：{}", err.error),
-        (None, Some(field)) => format!("KataGo 返回错误（field={field}）：{}", err.error),
-        (None, None) => format!("KataGo 返回错误：{}", err.error),
+        (Some(id), None) => format!("KataGo returned an error (id={id}): {}", err.error),
+        (None, Some(field)) => format!("KataGo returned an error (field={field}): {}", err.error),
+        (None, None) => format!("KataGo returned an error: {}", err.error),
     }
 }
 
@@ -620,7 +623,7 @@ mod tests {
             1
         );
 
-        // 在途完全相同请求被去重
+        // Identical in-flight requests are deduplicated.
         assert!(
             sched
                 .on_analyze(req(5, 1, 200), t0 + Duration::from_millis(90))
@@ -628,7 +631,7 @@ mod tests {
         );
         assert_eq!(sched.next_deadline(), None);
 
-        // 提高 max_visits 视为新请求，抢占旧查询并排队
+        // Increasing max_visits is a new request; preempt the old query and queue this one.
         let cancel_lines =
             sent_lines(sched.on_analyze(req(5, 1, 500), t0 + Duration::from_millis(100)));
         assert_eq!(cancel_lines.len(), 1);
@@ -640,7 +643,7 @@ mod tests {
         assert!(dispatch_lines[0].contains(r#""id":"2""#));
         assert!(dispatch_lines[0].contains(r#""maxVisits":500"#));
 
-        // 完成后允许显式再次请求同一局面
+        // Allow the same position to be explicitly requested again after completion.
         let events = emitted_events(sched.on_stdout_line(&analysis_line(2, false, 500)));
         assert_eq!(events.len(), 1);
 
@@ -677,7 +680,7 @@ mod tests {
                 .is_empty()
         );
 
-        // 无归属 id 的引擎级错误仍需透传给 UI
+        // Engine-level errors without an associated ID must still be forwarded to the UI.
         let global_err = emitted_events(sched.on_stdout_line(r#"{"error":"backend hiccup"}"#));
         assert!(matches!(
             global_err.as_slice(),
@@ -700,7 +703,7 @@ mod tests {
         let mut sched = default_scheduler();
         let t0 = Instant::now();
 
-        // 根节点修订号 0 允许入队
+        // Revision 0 is valid for the root node.
         assert!(sched.on_analyze(req(0, 0, 100), t0).is_empty());
         assert!(sched.next_deadline().is_some());
 
@@ -710,7 +713,7 @@ mod tests {
             1
         );
 
-        // 旧修订号 rev=1 被忽略，不打断 rev=2
+        // Ignore the old revision rev=1 without interrupting rev=2.
         assert!(
             sched
                 .on_analyze(req(7, 1, 100), t0 + Duration::from_millis(100))
@@ -722,7 +725,7 @@ mod tests {
             [EngineEvent::Update(u)] if u.node_id == NodeId(7) && u.node_revision == 2
         ));
 
-        // rev=3 待发期间到达 rev=2 应忽略；到达 rev=4 应覆盖
+        // Ignore rev=2 while rev=3 is pending; replace it if rev=4 arrives.
         sched.on_analyze(req(7, 3, 130), t0 + Duration::from_millis(120));
         assert!(
             sched
@@ -780,7 +783,7 @@ mod tests {
                 .is_empty()
         );
 
-        // 模拟切换新棋谱：同一 NodeId 的修订号回落到 1 后可重新提交
+        // Simulate switching to a new game: allow resubmission when the same NodeId's revision returns to 1.
         sched.on_analyze(req(3, 1, 100), t0 + Duration::from_millis(100));
         let dispatched = sent_lines(sched.flush_due(t0 + Duration::from_millis(180)));
         assert_eq!(dispatched.len(), 1);
@@ -853,7 +856,7 @@ mod tests {
                 .on_analyze(req(2, 1, 102), t0 + Duration::from_millis(30))
                 .is_empty()
         );
-        // 重复提交 NodeId(1) 不应推迟其 80ms 到期时间
+        // Repeated submissions for NodeId(1) must not postpone its 80 ms deadline.
         assert!(
             sched
                 .on_analyze(req(1, 1, 101), t0 + Duration::from_millis(35))

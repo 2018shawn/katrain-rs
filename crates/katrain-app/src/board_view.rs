@@ -1,7 +1,7 @@
 use egui::{Align2, Color32, CornerRadius, FontId, Painter, Pos2, Rect, Stroke, StrokeKind, Vec2};
 use go_core::{Color, MAX_BOARD_SIZE, Point};
 
-/// 棋盘木色与线条配色（沿用 #16 的暖木色基调）。
+/// Board wood and grid-line colors (retain the warm wood palette from #16).
 const BOARD_BG: Color32 = Color32::from_rgb(218, 179, 114);
 const BOARD_BORDER: Color32 = Color32::from_rgb(108, 76, 36);
 const GRID_LINE: Color32 = Color32::from_rgb(56, 40, 22);
@@ -16,9 +16,9 @@ const LAST_MOVE_ON_BLACK: Color32 = Color32::from_rgb(245, 245, 245);
 const LAST_MOVE_ON_WHITE: Color32 = Color32::from_rgb(24, 26, 30);
 
 const BOARD_CORNER_RADIUS: u8 = 4;
-/// 无论是否显示坐标均保持固定留白，避免切换坐标开关时网格与棋子尺寸跳动。
+/// Keep fixed margins whether or not coordinates are shown, preventing the grid and stones from shifting when toggled.
 const BOARD_MARGIN_CELLS: f32 = 1.30_f32;
-/// 交叉点点击/悬停命中容差（切比雪夫距离，避开正中线 0.50 与边线坐标文字区 0.84）。
+/// Click / hover hit tolerance for intersections (Chebyshev distance; avoids the midpoint at 0.50 and coordinate labels near edges at 0.84).
 const HIT_TOLERANCE_CELLS: f32 = 0.48_f32;
 const COORD_OFFSET_CELLS: f32 = 0.84_f32;
 const STONE_RADIUS_RATIO: f32 = 0.475_f32;
@@ -27,10 +27,10 @@ const LAST_MOVE_RADIUS_RATIO: f32 = 0.50_f32;
 const MIN_CELL_SIZE_FOR_COORDS: f32 = 14.0_f32;
 const MIN_STONE_RADIUS_FOR_HIGHLIGHT: f32 = 4.0_f32;
 
-/// 与 `go-core` 约定的单字母 GTP 列标保持一致（共 25 列，跳过字母 `I`）。
+/// Matches the single-letter GTP column labels used by `go-core` (25 columns, skipping `I`).
 const GTP_COLUMNS: &str = "ABCDEFGHJKLMNOPQRSTUVWXYZ";
 
-/// 鼠标悬停在空交叉点上的预览状态。
+/// Preview state for an empty intersection under the pointer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HoverPreview {
     pub point: Point,
@@ -38,18 +38,18 @@ pub struct HoverPreview {
     pub legal: bool,
 }
 
-/// 单帧棋盘绘制参数。
+/// Board-rendering parameters for one frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BoardRenderParams {
     pub width: u8,
     pub height: u8,
-    /// 最后一手实际落点；停一手（`Move::Pass`）或根节点传 `None`。
+    /// Actual position of the last move; `None` for a pass (`Move::Pass`) or the root.
     pub last_move: Option<Point>,
     pub show_coords: bool,
     pub hover: Option<HoverPreview>,
 }
 
-/// 棋盘屏幕几何参数（供绘制、命中反算与后续 #21 选点叠加层复用）。
+/// Board screen geometry shared by drawing, hit-testing, and the candidate overlay in #21.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BoardGeometry {
     pub board_rect: Rect,
@@ -61,7 +61,7 @@ pub struct BoardGeometry {
 }
 
 impl BoardGeometry {
-    /// 在 `available` 区域内按等距方格居中计算棋盘外框与网格基准（不受坐标开关影响）。
+    /// Center the board frame and grid origin in `available` using equal spacing (independent of the coordinate toggle).
     pub fn compute(available: Rect, width: u8, height: u8) -> Option<Self> {
         if width == 0
             || height == 0
@@ -100,7 +100,7 @@ impl BoardGeometry {
         })
     }
 
-    /// 返回指定交叉点（`y = 0` 为棋盘最上方）的逻辑屏幕中心坐标。
+    /// Return the logical screen center of an intersection (`y = 0` is the top row).
     pub fn intersection_pos(&self, point: Point) -> Option<Pos2> {
         if point.x >= self.width || point.y >= self.height {
             return None;
@@ -111,7 +111,7 @@ impl BoardGeometry {
         ))
     }
 
-    /// 将逻辑屏幕坐标反算为最近的交叉点；超出容差范围或越界返回 `None`。
+    /// Map logical screen coordinates to the nearest intersection; return `None` outside the tolerance or board bounds.
     pub fn hit_test(&self, pos: Pos2) -> Option<Point> {
         if !pos.is_finite() || self.cell_size <= 0.0_f32 {
             return None;
@@ -134,7 +134,7 @@ impl BoardGeometry {
     }
 }
 
-/// 在 `available` 区域内绘制木色盘面、网格线、星位、四边 GTP 坐标、黑白棋子与最后一手标记。
+/// Draw the wood board, grid, star points, GTP coordinates on all four sides, stones, and last-move marker in `available`.
 pub fn paint_board(
     painter: &Painter,
     available: Rect,
@@ -156,7 +156,7 @@ pub fn paint_board(
     paint_hover(painter, &geom, &axes, params.hover, &stone_at);
 }
 
-/// 复用与 `paint_board` 完全一致的物理像素对齐交点坐标绘制上层分析叠加层。
+/// Draw analysis overlays using the same physical-pixel-aligned intersection coordinates as `paint_board`.
 pub fn with_snapped_board(
     painter: &Painter,
     available: Rect,
@@ -173,7 +173,7 @@ pub fn with_snapped_board(
     draw(&geom, &pos_of);
 }
 
-/// 按棋盘宽高返回标准星位（星 / 边星 / 天元）列表。
+/// Return standard star points (hoshi / side stars / tengen) for the board dimensions.
 pub fn star_points(width: u8, height: u8) -> Vec<Point> {
     if width == 0 || height == 0 || width > MAX_BOARD_SIZE || height > MAX_BOARD_SIZE {
         return Vec::new();
@@ -440,7 +440,7 @@ fn paint_stones(
     let shadow_radius = radius * 0.99_f32;
     let shadow_color = Color32::from_rgba_unmultiplied(28, 18, 8, 88);
 
-    // 先统一绘制阴影再画棋子本体，避免相邻棋子的阴影压盖邻子表面。
+    // Draw all shadows before the stones so adjacent shadows do not cover neighboring stones.
     for_each_stone(axes, stone_at, |center, _| {
         painter.circle_filled(center + shadow_offset, shadow_radius, shadow_color);
     });
@@ -674,7 +674,7 @@ mod tests {
             geom.hit_test(origin + Vec2::new(0.45_f32 * c, -0.45_f32 * c)),
             Some(Point { x: 0, y: 0 })
         );
-        // 交叉点正中线与坐标留白区均不触发误落子。
+        // Neither the midpoint between intersections nor the coordinate margin should trigger an accidental move.
         assert_eq!(
             geom.hit_test(origin + Vec2::new(0.50_f32 * c, 0.0_f32)),
             None

@@ -2,7 +2,7 @@ use crate::board::Board;
 use crate::error::CoreError;
 use crate::types::{Color, Point};
 
-/// 同色连通棋块及其去重后的气集合。
+/// A connected group of stones of the same color and its deduplicated liberty set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Group {
     pub color: Color,
@@ -11,19 +11,19 @@ pub struct Group {
 }
 
 impl Group {
-    /// 返回该棋块的气数。
+    /// Return the number of liberties in this group.
     pub fn liberty_count(&self) -> usize {
         self.liberties.len()
     }
 
-    /// 判断该棋块是否处于打吃状态（仅剩 1 口气）。
+    /// Return whether this group is in atari (has exactly one liberty).
     pub fn is_atari(&self) -> bool {
         self.liberties.len() == 1
     }
 }
 
 impl Board {
-    /// 使用迭代 DFS 查询 `start` 所在的连通棋块及其所有气；空点返回 `Ok(None)`。
+    /// Find the connected group containing `start` and all its liberties using iterative DFS; return `Ok(None)` for an empty point.
     pub fn group_at(&self, start: Point) -> Result<Option<Group>, CoreError> {
         let Some(color) = self.get(start)? else {
             return Ok(None);
@@ -80,20 +80,20 @@ impl Board {
         }))
     }
 
-    /// 返回 `point` 所在棋块的气数；空点返回 `Ok(None)`。
+    /// Return the number of liberties of the group at `point`; return `Ok(None)` for an empty point.
     pub fn liberties_at(&self, point: Point) -> Result<Option<usize>, CoreError> {
         Ok(self.group_at(point)?.map(|group| group.liberty_count()))
     }
 
-    /// 判断 `point` 所在棋块是否处于打吃状态；空点返回 `Ok(false)`。
+    /// Return whether the group at `point` is in atari; return `Ok(false)` for an empty point.
     pub fn is_in_atari(&self, point: Point) -> Result<bool, CoreError> {
         Ok(self.group_at(point)?.is_some_and(|group| group.is_atari()))
     }
 
-    /// 在空点落子并立即提走相邻无气的对方棋块，返回被提棋子列表。
+    /// Play at an empty point and immediately capture adjacent opponent groups with no liberties; return the captured stones.
     ///
-    /// 注意：该方法仅执行“落子 + 提子”原语，不包含自杀禁手与简单劫校验
-    /// （完整合法着法校验将在清单第 6 项叠加）。
+    /// This primitive only plays a stone and captures; it does not check suicide or simple ko.
+    /// Full move legality checks are applied by the higher-level position API.
     pub fn place_and_capture(
         &mut self,
         color: Color,
@@ -238,7 +238,7 @@ mod tests {
             assert!(board.is_in_atari(pt).unwrap());
         }
 
-        // 落点四面被白子包围，验证优先提走全部无气对方棋块
+        // The move is surrounded by white stones; verify that all adjacent groups without liberties are captured first.
         let captured = board.place_and_capture(Color::Black, p(4, 4)).unwrap();
         assert_eq!(sorted(captured), sorted(whites.to_vec()));
         assert_eq!(board.get(p(4, 4)).unwrap(), Some(Color::Black));
@@ -257,7 +257,7 @@ mod tests {
             board.set(pt, Some(Color::Black)).unwrap();
         }
 
-        // (0, 0) 同时邻接同一白块的 (1, 0) 与 (0, 1)，结果不得重复
+        // (0, 0) touches the same white group at (1, 0) and (0, 1); the result must not contain duplicates.
         let captured = board.place_and_capture(Color::Black, p(0, 0)).unwrap();
         assert_eq!(sorted(captured), sorted(whites.to_vec()));
     }

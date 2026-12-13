@@ -2,7 +2,7 @@ use crate::board::validate_board_size;
 use crate::error::CoreError;
 use crate::types::{Move, Point};
 
-/// 标准 GTP 列字母（25 列，跳过 `I`）。
+/// Standard GTP column letters (25 columns, skipping `I`).
 const GTP_COLUMNS: &[u8; 25] = b"ABCDEFGHJKLMNOPQRSTUVWXYZ";
 
 fn sgf_byte_to_axis(byte: u8) -> Option<u8> {
@@ -26,7 +26,7 @@ fn check_point_in_bounds(point: Point, width: u8, height: u8) -> Result<(), Core
 }
 
 impl Point {
-    /// 解析两位 SGF 坐标（左上角为 `aa`）。
+    /// Parse a two-letter SGF coordinate (`aa` is the top-left corner).
     pub fn from_sgf(input: &str, board_x: u8, board_y: u8) -> Result<Self, CoreError> {
         validate_board_size(board_x, board_y)?;
         let [bx, by] = input.as_bytes() else {
@@ -44,7 +44,7 @@ impl Point {
         Ok(point)
     }
 
-    /// 格式化为两位 SGF 坐标（例如 19 路 `(15, 3)` -> `"pd"`）。
+    /// Format as a two-letter SGF coordinate (for example, `(15, 3)` on 19x19 -> `"pd"`).
     pub fn to_sgf(self, board_x: u8, board_y: u8) -> Result<String, CoreError> {
         validate_board_size(board_x, board_y)?;
         check_point_in_bounds(self, board_x, board_y)?;
@@ -54,7 +54,7 @@ impl Point {
         Ok(out)
     }
 
-    /// 解析 GTP 坐标（大小写不敏感，列字母跳过 `I`，行号从底边 `1` 开始）。
+    /// Parse a GTP coordinate (case-insensitive, skips column `I`, rows start at `1` from the bottom).
     pub fn from_gtp(input: &str, board_x: u8, board_y: u8) -> Result<Self, CoreError> {
         validate_board_size(board_x, board_y)?;
         let (&col_byte, row_bytes) =
@@ -103,7 +103,7 @@ impl Point {
         Ok(point)
     }
 
-    /// 格式化为大写 GTP 坐标（例如 19 路 `(15, 3)` -> `"Q16"`）。
+    /// Format as an uppercase GTP coordinate (for example, `(15, 3)` on 19x19 -> `"Q16"`).
     pub fn to_gtp(self, board_x: u8, board_y: u8) -> Result<String, CoreError> {
         validate_board_size(board_x, board_y)?;
         check_point_in_bounds(self, board_x, board_y)?;
@@ -114,7 +114,7 @@ impl Point {
 }
 
 impl Move {
-    /// 解析 SGF 着法；空串 `""` 或棋盘不超过 19×19 时的 `"tt"` 解析为 `Move::Pass`。
+    /// Parse an SGF move; an empty string or `"tt"` on boards up to 19x19 is parsed as `Move::Pass`.
     pub fn from_sgf(input: &str, board_x: u8, board_y: u8) -> Result<Self, CoreError> {
         validate_board_size(board_x, board_y)?;
         if input.is_empty() || (input == "tt" && board_x <= 19 && board_y <= 19) {
@@ -123,7 +123,7 @@ impl Move {
         Point::from_sgf(input, board_x, board_y).map(Self::Play)
     }
 
-    /// 按 SGF FF[4] 格式化着法；`Move::Pass` 输出空串 `""`。
+    /// Format an SGF FF[4] move; `Move::Pass` is serialized as an empty string.
     pub fn to_sgf(self, board_x: u8, board_y: u8) -> Result<String, CoreError> {
         validate_board_size(board_x, board_y)?;
         match self {
@@ -132,7 +132,7 @@ impl Move {
         }
     }
 
-    /// 解析 GTP 着法；`"pass"`（大小写不敏感）解析为 `Move::Pass`。
+    /// Parse a GTP move; `"pass"` (case-insensitive) is parsed as `Move::Pass`.
     pub fn from_gtp(input: &str, board_x: u8, board_y: u8) -> Result<Self, CoreError> {
         validate_board_size(board_x, board_y)?;
         if input.eq_ignore_ascii_case("pass") {
@@ -141,7 +141,7 @@ impl Move {
         Point::from_gtp(input, board_x, board_y).map(Self::Play)
     }
 
-    /// 格式化为 GTP / KataGo 着法字符串；`Move::Pass` 输出 `"pass"`。
+    /// Format as a GTP / KataGo move string; `Move::Pass` is serialized as `"pass"`.
     pub fn to_gtp(self, board_x: u8, board_y: u8) -> Result<String, CoreError> {
         validate_board_size(board_x, board_y)?;
         match self {

@@ -40,7 +40,7 @@ const COMMENT_DOT: Color32 = Color32::from_rgb(250, 204, 21);
 const ANALYSIS_DOT: Color32 = Color32::from_rgb(74, 222, 128);
 const DOT_OUTLINE: Color32 = Color32::from_rgb(20, 23, 28);
 
-/// 变化图分支树面板的缓存与滚动跟随状态。
+/// Cache and scroll-follow state for the PV variation-tree panel.
 #[derive(Default)]
 pub struct TreeViewState {
     layout: Option<TreeLayout>,
@@ -48,13 +48,13 @@ pub struct TreeViewState {
 }
 
 impl TreeViewState {
-    /// 棋谱树结构变更或整谱替换后调用，触发下一帧重建排布缓存。
+    /// Call after the game-tree structure changes or a game is replaced to rebuild the layout cache next frame.
     pub fn invalidate(&mut self) {
         self.layout = None;
         self.last_scrolled.clear();
     }
 
-    /// 渲染分支树卡片标题栏与可双向滚动的分支树画布；用户左键点击节点时返回目标 `NodeId`。
+    /// Render the variation-tree card header and scrollable canvas; return the target `NodeId` when the user clicks a node.
     pub fn show<'a, F>(
         &mut self,
         ui: &mut Ui,
@@ -72,12 +72,12 @@ impl TreeViewState {
 
         let mut center_requested = false;
         ui.horizontal(|ui| {
-            ui.strong("变化图分支树");
+            ui.strong("PV Variation Tree");
             let summary = if layout.branch_point_count == 0 {
-                format!("{} 节点", layout.nodes.len())
+                format!("{} nodes", layout.nodes.len())
             } else {
                 format!(
-                    "{} 节点 · {} 分叉",
+                    "{} nodes · {} branches",
                     layout.nodes.len(),
                     layout.branch_point_count
                 )
@@ -85,8 +85,8 @@ impl TreeViewState {
             ui.colored_label(HEADER_MUTED, summary);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
-                    .small_button("定位")
-                    .on_hover_text("将分支树居中定位到当前节点")
+                    .small_button("Center")
+                    .on_hover_text("Center the variation tree on the current node")
                     .clicked()
                 {
                     center_requested = true;
@@ -150,7 +150,7 @@ impl TreeViewState {
                         let (min_col, max_col, min_row, max_row) = visible_grid_bounds(viewport);
                         let painter = ui.painter_at(rect.intersect(ui.clip_rect()));
 
-                        // 先绘制非活动连线，再置顶绘制当前活动路径，避免被兄弟干线覆盖。
+                        // Draw inactive edges first and the active path on top so sibling trunks do not cover it.
                         let inactive_stroke = Stroke::new(1.5_f32, EDGE_INACTIVE);
                         let active_stroke = Stroke::new(2.2_f32, EDGE_ACTIVE);
                         for edge in &layout.edges {
@@ -384,10 +384,10 @@ struct TreeLayout {
 }
 
 impl TreeLayout {
-    /// 迭代式紧凑主脊排布：
-    /// - 沿每个分支的 `children[0]` 整条连续分配同一行，主线固定位于第 0 行；
-    /// - 按由深到浅处理分叉点、同父节点次级分支保持与 `children`（键盘 `↑` / `↓`）一致顺序；
-    /// - 同行无关分支之间保留至少 1 列水平空隙，且避免水平分支横穿竖向干线。
+    /// Iterative compact main-spine layout:
+    /// - Assign each continuous `children[0]` path to one row, with the main line fixed at row 0.
+    /// - Process branch points from deepest to shallowest and preserve the `children` order for sibling branches (`↑` / `↓` keys).
+    /// - Keep at least one column between unrelated branches on the same row and prevent horizontal branches from crossing vertical trunks.
     fn build(tree: &GameTree) -> Self {
         let root_id = tree.root();
         let mut nodes = Vec::new();
@@ -507,7 +507,7 @@ impl TreeLayout {
                 }
             }
 
-            // 按主脊由浅到深压栈（LIFO 弹出时由深到浅），同一父节点的次级分支逆序压栈以保持从上到下顺序。
+            // Push main-spine nodes shallow-to-deep (LIFO processes them deep-to-shallow); push siblings in reverse to preserve top-to-bottom order.
             for (offset, (node_id, _, live_children)) in spine.into_iter().enumerate() {
                 if live_children.len() <= 1 {
                     continue;
@@ -726,31 +726,31 @@ fn format_node_tooltip(
     perspective: Color,
 ) -> String {
     let mut header = if node.parent.is_none() {
-        "根节点（开局）".to_string()
+        "Root (start)".to_string()
     } else if let Some((color, mv)) = node.play {
         let side = match color {
-            Color::Black => "黑",
-            Color::White => "白",
+            Color::Black => "Black",
+            Color::White => "White",
         };
         let coord = match mv {
-            Move::Pass => "停一手".to_string(),
+            Move::Pass => "Pass".to_string(),
             Move::Play(point) => point
                 .to_gtp(board_x, board_y)
                 .unwrap_or_else(|_| format!("({}, {})", point.x, point.y)),
         };
-        format!("第 {} 手 · {side} {coord}", node.depth)
+        format!("Move {} · {side} {coord}", node.depth)
     } else {
-        format!("第 {} 步 · 摆子/空节点", node.depth)
+        format!("Node {} · setup / empty node", node.depth)
     };
 
     if placed.sibling_count > 1 {
         let kind = if placed.sibling_index == 0 {
-            "主线"
+            "Main line"
         } else {
-            "分支"
+            "Variation"
         };
         header.push_str(&format!(
-            "（{kind} {}/{}）",
+            " ({kind} {}/{})",
             placed.sibling_index + 1,
             placed.sibling_count
         ));
@@ -762,7 +762,7 @@ fn format_node_tooltip(
         let eval =
             graph_view::format_eval_brief(root.black_winrate, root.black_score_lead, perspective);
         let phase = if update.is_during_search {
-            " · 搜索中"
+            " · searching"
         } else {
             ""
         };
@@ -772,7 +772,7 @@ fn format_node_tooltip(
         lines.push(graph_view::format_move_loss_summary(loss));
     }
     if let Some(comment) = first_comment_line(&node.comment, COMMENT_PREVIEW_CHARS) {
-        lines.push(format!("注释：{comment}"));
+        lines.push(format!("Comment: {comment}"));
     }
     lines.join("\n")
 }
@@ -941,7 +941,8 @@ mod tests {
         let mut tree = GameTree::new(GameInfo::default());
         let m1 = tree.play_or_select(Color::Black, pt(15, 3));
         let _alt = tree.append_child(tree.root(), Some((Color::Black, pt(3, 3))));
-        tree.get_mut(m1).unwrap().comment = format!("\n  {}\n第二行", "围棋解说".repeat(20));
+        tree.get_mut(m1).unwrap().comment =
+            format!("\n  {}\nSecond line", "Go commentary".repeat(20));
 
         let layout = TreeLayout::build(&tree);
         let placed = layout.placed_of(m1).unwrap();
@@ -961,14 +962,14 @@ mod tests {
         };
 
         let tip = format_node_tooltip(placed, node, 19, 19, Some(&update), None, Color::Black);
-        assert!(tip.contains("第 1 手 · 黑 Q16（主线 1/2）"));
-        assert!(tip.contains("黑胜率 56.3% · 黑目差 +1.4 · visits 120"));
-        assert!(tip.contains("注释："));
+        assert!(tip.contains("Move 1 · Black Q16 (Main line 1/2)"));
+        assert!(tip.contains("Black win rate 56.3% · Black score +1.4 · visits 120"));
+        assert!(tip.contains("Comment:"));
         assert!(tip.ends_with('…'));
-        assert!(!tip.contains("第二行"));
+        assert!(!tip.contains("Second line"));
 
         let white_tip =
             format_node_tooltip(placed, node, 19, 19, Some(&update), None, Color::White);
-        assert!(white_tip.contains("白胜率 43.7% · 白目差 -1.4 · visits 120"));
+        assert!(white_tip.contains("White win rate 43.7% · White score -1.4 · visits 120"));
     }
 }

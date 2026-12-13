@@ -33,19 +33,19 @@ fn main() -> ExitCode {
     if loaded.created {
         tracing::info!(
             path = %loaded.path.display(),
-            "未检测到配置文件，已自动生成默认模板，可在 config.toml 中填写 KataGo 路径"
+            "No configuration file found; generated a default template. Set the KataGo paths in config.toml."
         );
     } else {
         tracing::info!(
             path = %loaded.path.display(),
             default_visits = loaded.config.default_visits,
             extra_args = ?loaded.config.extra_args,
-            "已加载配置文件"
+            "Configuration file loaded"
         );
         if !loaded.config.has_engine_paths() {
             tracing::warn!(
                 path = %loaded.path.display(),
-                "配置文件中仍有未填写的路径（katago_path / model_path / config_path）"
+                "Configuration file still has unset paths (katago_path / model_path / config_path)"
             );
         }
     }
@@ -73,7 +73,7 @@ fn main() -> ExitCode {
     ) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            tracing::error!("启动图形界面失败：{err}");
+            tracing::error!("Failed to start GUI: {err}");
             ExitCode::FAILURE
         }
     }

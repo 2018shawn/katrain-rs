@@ -3,7 +3,7 @@ use crate::error::CoreError;
 use crate::types::{Color, Move, Point};
 use serde::{Deserialize, Serialize};
 
-/// 附带行棋权、简单劫点与累计提子数的完整对局局面。
+/// Complete game position with the next player, simple-ko point, and capture totals.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Position {
     board: Board,
@@ -14,7 +14,7 @@ pub struct Position {
 }
 
 impl Position {
-    /// 创建指定宽高的空局面，默认黑先。
+    /// Create an empty position with the specified dimensions; Black plays first by default.
     pub fn new(width: u8, height: u8) -> Result<Self, CoreError> {
         Ok(Self {
             board: Board::new(width, height)?,
@@ -25,7 +25,7 @@ impl Position {
         })
     }
 
-    /// 创建正方形空局面，默认黑先。
+    /// Create an empty square position; Black plays first by default.
     pub fn square(size: u8) -> Result<Self, CoreError> {
         Self::new(size, size)
     }
@@ -38,34 +38,34 @@ impl Position {
         self.next_player
     }
 
-    /// 显式设定下一手行棋方（例如让子局或读取 SGF `PL` 属性后调用）。
+    /// Explicitly set the next player (for example, in handicap games or after reading SGF `PL`).
     pub fn set_next_player(&mut self, color: Color) {
         self.next_player = color;
     }
 
-    /// 返回当前禁止 `next_player` 立即提回的简单劫点。
+    /// Return the simple-ko point where `next_player` may not immediately recapture.
     pub const fn ko_point(&self) -> Option<Point> {
         self.ko_point
     }
 
-    /// 黑方累计提走的对方（白）棋子数。
+    /// Total number of opponent (White) stones captured by Black.
     pub const fn captures_black(&self) -> u32 {
         self.captures_black
     }
 
-    /// 白方累计提走的对方（黑）棋子数。
+    /// Total number of opponent (Black) stones captured by White.
     pub const fn captures_white(&self) -> u32 {
         self.captures_white
     }
 
-    /// 由当前 `next_player` 执行一手合法着法或停一手，返回被提棋子列表。
+    /// Play a legal move or pass as `next_player`, returning the captured stones.
     pub fn play(&mut self, mv: Move) -> Result<Vec<Point>, CoreError> {
         self.play_as(self.next_player, mv)
     }
 
-    /// 指定行棋方执行一手合法着法或停一手（用于重放可能出现同色连下的 SGF 棋谱）。
+    /// Play a legal move or pass as the specified color (for SGF records that may contain consecutive moves by one color).
     ///
-    /// 若返回 `Err`，局面状态保持不变。
+    /// The position remains unchanged if this returns `Err`.
     pub fn play_as(&mut self, color: Color, mv: Move) -> Result<Vec<Point>, CoreError> {
         let point = match mv {
             Move::Pass => {
@@ -79,7 +79,7 @@ impl Position {
         if self.board.get(point)?.is_some() {
             return Err(CoreError::PointOccupied { point });
         }
-        // 仅拦截轮次方的立即提回，避免 SGF 中提劫方连续粘劫时被误判。
+        // Only block immediate recapture by the player whose turn it is; do not reject consecutive ko captures by the capturing player in SGF.
         if self.ko_point == Some(point) && color == self.next_player {
             return Err(CoreError::KoViolation { point });
         }
@@ -92,7 +92,7 @@ impl Position {
             return Err(CoreError::Suicide { point });
         }
 
-        // 简单劫充要条件（合法局面上）：仅提对方 1 子，且己方新落子为单子并仅剩该被提点 1 口气。
+        // On a legal position, simple ko requires capturing exactly one stone and leaving the new single stone with exactly one liberty at the captured point.
         let new_ko = match (captured.as_slice(), self_group.as_ref()) {
             ([captured_point], Some(group))
                 if group.stones.len() == 1
@@ -114,15 +114,15 @@ impl Position {
         Ok(captured)
     }
 
-    /// 检查 `color` 执行 `mv` 是否合法，不修改当前局面。
+    /// Check whether `color` can play `mv` without modifying the current position.
     pub fn is_legal(&self, color: Color, mv: Move) -> bool {
         let mut trial = self.clone();
         trial.play_as(color, mv).is_ok()
     }
 
-    /// 放置或清除单个固定摆子（对应 SGF 摆子属性），不触发提子校验与轮次切换。
+    /// Place or remove a single setup stone (corresponding to an SGF setup property), without capture checks or turn changes.
     ///
-    /// 成功修改棋盘后会清空 `ko_point`。
+    /// Clear `ko_point` when the board is successfully modified.
     pub fn place_setup_stone(
         &mut self,
         point: Point,
@@ -133,9 +133,10 @@ impl Position {
         Ok(())
     }
 
-    /// 批量应用固定黑白摆子（对应 SGF 的 `AB` / `AW`），不触发轮次切换。
+    /// Apply batches of black and white setup stones (SGF `AB` / `AW`) without changing the turn.
     ///
-    /// 写入前统一校验所有坐标，任一坐标越界时整批拒绝；若切片均为空则原样保留 `ko_point`。
+    /// Validate every coordinate before applying; reject the whole batch if any coordinate is out of bounds.
+    /// Preserve `ko_point` if both slices are empty.
     pub fn apply_setup(&mut self, black: &[Point], white: &[Point]) -> Result<(), CoreError> {
         if black.is_empty() && white.is_empty() {
             return Ok(());
@@ -173,7 +174,7 @@ mod tests {
         points
     }
 
-    /// 构造标准中腹劫形，黑落 `(3, 2)` 即可提掉白 `(2, 2)`。
+    /// Build a standard center-board ko shape; Black can capture White at `(2, 2)` by playing at `(3, 2)`.
     fn ko_position() -> Position {
         let mut pos = Position::square(9).unwrap();
         let blacks = [p(2, 1), p(1, 2), p(2, 3)];
@@ -227,14 +228,14 @@ mod tests {
     fn enforces_simple_ko_and_allows_recapture_after_ko_threat() {
         let mut pos = ko_position();
 
-        // 黑提劫
+        // Black captures to create ko.
         let captured = pos.play(Move::Play(p(3, 2))).unwrap();
         assert_eq!(captured, vec![p(2, 2)]);
         assert_eq!(pos.ko_point(), Some(p(2, 2)));
         assert_eq!(pos.next_player(), Color::White);
         assert_eq!(pos.captures_black(), 1);
 
-        // 白立即提回被拦截，状态不变
+        // White's immediate recapture is blocked and the position remains unchanged.
         let err = pos.play(Move::Play(p(2, 2))).unwrap_err();
         assert_eq!(err, CoreError::KoViolation { point: p(2, 2) });
         assert_eq!(pos.board().get(p(2, 2)).unwrap(), None);
@@ -243,13 +244,13 @@ mod tests {
         assert_eq!(pos.next_player(), Color::White);
         assert_eq!(pos.captures_white(), 0);
 
-        // 双方寻劫、应劫
+        // Both players make ko threats and responses.
         assert!(pos.play(Move::Play(p(7, 7))).unwrap().is_empty());
         assert_eq!(pos.ko_point(), None);
         assert!(pos.play(Move::Play(p(7, 6))).unwrap().is_empty());
         assert_eq!(pos.ko_point(), None);
 
-        // 白成功回提并反向产生劫点
+        // White recaptures successfully and creates a ko point in the opposite direction.
         let recaptured = pos.play(Move::Play(p(2, 2))).unwrap();
         assert_eq!(recaptured, vec![p(3, 2)]);
         assert_eq!(pos.ko_point(), Some(p(3, 2)));
@@ -289,12 +290,12 @@ mod tests {
         )
         .unwrap();
 
-        // 黑提掉扑入的单白子，但自身连成 3 子块，不构成简单劫
+        // Black captures the single White stone, but its own group has three stones, so this is not simple ko.
         let captured = pos.play(Move::Play(p(0, 0))).unwrap();
         assert_eq!(captured, vec![p(1, 0)]);
         assert_eq!(pos.ko_point(), None);
 
-        // 白可立即倒扑提走 3 颗黑子
+        // White can immediately throw in and capture all three Black stones.
         let snapback = pos.play(Move::Play(p(1, 0))).unwrap();
         assert_eq!(sorted(snapback), vec![p(0, 0), p(0, 1), p(1, 1)]);
         assert_eq!(pos.ko_point(), None);
@@ -323,7 +324,7 @@ mod tests {
         assert_eq!(pos.ko_point(), Some(p(2, 2)));
         assert_eq!(pos.next_player(), Color::White);
 
-        // 模拟 SGF 中提劫方连续落子粘劫
+        // Simulate consecutive moves by the capturing player in an SGF ko sequence.
         assert!(
             pos.play_as(Color::Black, Move::Play(p(2, 2)))
                 .unwrap()
@@ -351,14 +352,14 @@ mod tests {
             .unwrap();
         assert_eq!(pos.next_player(), Color::White);
 
-        // 含越界坐标时整批失败，不残留部分摆子
+        // Reject the entire batch if it contains an out-of-bounds coordinate; do not leave partial setup stones.
         assert!(matches!(
             pos.apply_setup(&[p(0, 0), p(19, 0)], &[]),
             Err(CoreError::OutOfBounds { .. })
         ));
         assert_eq!(pos.board().get(p(0, 0)).unwrap(), None);
 
-        // 空摆子保留劫点，非空摆子清空劫点
+        // Empty setup batches preserve the ko point; non-empty batches clear it.
         let mut ko = ko_position();
         ko.play(Move::Play(p(3, 2))).unwrap();
         ko.apply_setup(&[], &[]).unwrap();

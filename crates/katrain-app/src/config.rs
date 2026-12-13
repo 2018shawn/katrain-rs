@@ -7,18 +7,18 @@ use std::path::{Path, PathBuf};
 
 const DEFAULT_VISITS: u32 = 500;
 
-/// 首次启动自动生成的带注释配置模板。
-pub const DEFAULT_CONFIG_TEMPLATE: &str = r#"# katrain-rs 最小配置文件
-# 请按本机实际路径填写以下三项（建议使用绝对路径）：
+/// Commented configuration template generated on first launch.
+pub const DEFAULT_CONFIG_TEMPLATE: &str = r#"# Minimal katrain-rs configuration
+# Set the following three values to local paths (absolute paths recommended):
 
 katago_path = ""
 model_path = ""
 config_path = ""
 
-# 单次分析默认计算量（必须大于 0）
+# Default compute budget per analysis (must be greater than 0)
 default_visits = 500
 
-# 可选：透传给 `katago analysis` 的额外命令行参数
+# Optional: additional command-line arguments passed to `katago analysis`
 extra_args = []
 "#;
 
@@ -26,7 +26,7 @@ const fn default_visits() -> u32 {
     DEFAULT_VISITS
 }
 
-/// 应用最小 TOML 配置。
+/// Application's minimal TOML configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AppConfig {
@@ -51,7 +51,7 @@ impl Default for AppConfig {
     }
 }
 
-/// 配置加载结果，区分“读取已有文件”与“首次生成模板”。
+/// Configuration loading result, distinguishing an existing file from a newly generated template.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoadedConfig {
     pub config: AppConfig,
@@ -59,7 +59,7 @@ pub struct LoadedConfig {
     pub created: bool,
 }
 
-/// 配置读写与校验错误。
+/// Configuration read, write, and validation errors.
 #[derive(Debug)]
 pub enum ConfigError {
     Io {
@@ -79,15 +79,25 @@ impl fmt::Display for ConfigError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Io { path, source } => {
-                write!(f, "读写配置文件失败（{}）：{}", path.display(), source)
+                write!(
+                    f,
+                    "Failed to read or write configuration file ({}): {}",
+                    path.display(),
+                    source
+                )
             }
             Self::Parse { path, source } => {
-                write!(f, "解析配置文件失败（{}）：{}", path.display(), source)
+                write!(
+                    f,
+                    "Failed to parse configuration file ({}): {}",
+                    path.display(),
+                    source
+                )
             }
             Self::InvalidVisits { path } => {
                 write!(
                     f,
-                    "配置文件参数无效（{}）：default_visits 必须大于 0",
+                    "Invalid configuration file ({}): default_visits must be greater than 0",
                     path.display()
                 )
             }
@@ -106,11 +116,11 @@ impl Error for ConfigError {
 }
 
 impl AppConfig {
-    /// 按默认优先级解析配置文件路径：
-    /// 1. 环境变量 `KATRAIN_CONFIG`
-    /// 2. Linux/macOS: `$XDG_CONFIG_HOME/katrain-rs/config.toml` 或 `~/.config/katrain-rs/config.toml`
+    /// Resolve the configuration file path using this priority:
+    /// 1. The `KATRAIN_CONFIG` environment variable
+    /// 2. Linux/macOS: `$XDG_CONFIG_HOME/katrain-rs/config.toml` or `~/.config/katrain-rs/config.toml`
     ///    Windows: `%APPDATA%\katrain-rs\config.toml`
-    /// 3. 回退到当前工作目录下的 `config.toml`
+    /// 3. Fall back to `config.toml` in the current working directory
     pub fn default_config_path() -> PathBuf {
         if let Some(custom) = std::env::var_os("KATRAIN_CONFIG").filter(|v| !v.is_empty()) {
             return PathBuf::from(custom);
@@ -137,12 +147,12 @@ impl AppConfig {
         PathBuf::from("config.toml")
     }
 
-    /// 从默认路径加载配置；若文件不存在则自动创建父目录并写入默认模板。
+    /// Load configuration from the default path; create parent directories and write the default template if the file is missing.
     pub fn load_or_create() -> Result<LoadedConfig, ConfigError> {
         Self::load_or_create_at(Self::default_config_path())
     }
 
-    /// 从指定路径加载配置；缺失时自动生成默认模板。
+    /// Load configuration from the specified path; generate the default template if it is missing.
     pub fn load_or_create_at(path: impl Into<PathBuf>) -> Result<LoadedConfig, ConfigError> {
         let path = path.into();
         match fs::read_to_string(&path) {
@@ -178,7 +188,7 @@ impl AppConfig {
         }
     }
 
-    /// 检查三个必需引擎路径是否均已填写非空值（不校验磁盘文件是否可执行）。
+    /// Check that all three required engine paths are non-empty (does not check whether files exist or are executable).
     pub fn has_engine_paths(&self) -> bool {
         !self.katago_path.as_os_str().is_empty()
             && !self.model_path.as_os_str().is_empty()

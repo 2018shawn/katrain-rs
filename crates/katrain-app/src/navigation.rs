@@ -1,17 +1,17 @@
 use egui::{Event, InputState, Key, Modifiers, MouseWheelUnit, Vec2};
 use go_core::GameTree;
 
-/// 快进/快退（`Shift + ←/→`、`PageUp/PageDown`、`Shift + 滚轮`）单次步进手数。
+/// Number of moves to skip for fast navigation (`Shift + ←/→`, `PageUp/PageDown`, `Shift + scroll`).
 pub const FAST_JUMP_STEPS: usize = 10;
 
-/// 平滑触控板滚动触发 1 步翻谱所需的逻辑像素阈值。
+/// Logical-pixel threshold for one move of smooth touchpad scrolling.
 const POINT_STEP_THRESHOLD: f32 = 36.0_f32;
-/// 自由滚轮小数行增量触发 1 步翻谱的阈值。
+/// Fractional wheel-row threshold for one move of free-scrolling navigation.
 const LINE_STEP_THRESHOLD: f32 = 1.0_f32;
-/// 单次异常超大滚动事件允许折叠的最大步数。
+/// Maximum number of moves to collapse from one unusually large scroll event.
 const MAX_STEPS_PER_EVENT: f32 = 64.0_f32;
 
-/// 棋谱树游标导航指令。
+/// Game-tree cursor navigation action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavAction {
     GoToRoot,
@@ -21,7 +21,7 @@ pub enum NavAction {
     SwitchSibling(isize),
 }
 
-/// 顶层全局键盘快捷键语义。
+/// Top-level global keyboard shortcut action.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShortcutAction {
     Nav(NavAction),
@@ -30,14 +30,14 @@ pub enum ShortcutAction {
     ToggleAnalysis,
 }
 
-/// 当前节点的翻谱可用性与分支摘要，供导航控制卡渲染使用。
+/// Navigation availability and branch summary for rendering the navigation card at the current node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NavState {
     pub can_go_back: bool,
     pub can_go_forward: bool,
-    /// 当前节点存在至少 2 个同级分支时为 `Some((当前序号_从1起, 同级总数))`。
+    /// `Some((one-based index, sibling count))` when the current node has at least two sibling branches.
     pub sibling_branch: Option<(usize, usize)>,
-    /// 当前节点的存活直接子分支数。
+    /// Number of live direct child branches of the current node.
     pub child_count: usize,
 }
 
@@ -77,7 +77,7 @@ impl NavState {
     }
 }
 
-/// 聚合滚轮与触控板增量，保证离散滚轮每格稳步跳 1 手、平滑触控板不抖动连跳。
+/// Aggregate wheel and touchpad deltas: advance one move per discrete wheel step without repeated jumps on a smooth touchpad.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct WheelNavigator {
     line_accum: f32,
@@ -104,7 +104,7 @@ impl WheelNavigator {
             MouseWheelUnit::Line => {
                 self.point_accum = 0.0_f32;
                 if raw.abs() >= LINE_STEP_THRESHOLD {
-                    // 离散滚轮每格稳定步进 1 次，避免不同平台上报 1.0 或 3.0 行导致跳手不一致。
+                    // Advance exactly once per discrete wheel step, regardless of whether a platform reports 1.0 or 3.0 rows.
                     self.line_accum = 0.0_f32;
                     if raw > 0.0_f32 { 1_i32 } else { -1_i32 }
                 } else {
@@ -121,7 +121,7 @@ impl WheelNavigator {
     }
 }
 
-/// 将导航动作应用到 `GameTree`，仅当当前节点发生实际变化时返回 `true`。
+/// Apply a navigation action to `GameTree`; return `true` only if the current node actually changed.
 pub fn apply_nav_action(tree: &mut GameTree, action: NavAction) -> bool {
     match action {
         NavAction::GoToRoot => {
@@ -141,8 +141,8 @@ pub fn apply_nav_action(tree: &mut GameTree, action: NavAction) -> bool {
     }
 }
 
-/// 按时间顺序从 `InputState` 中提取并消费本帧命中的快捷键按下事件。
-/// 保留按键抬起事件与未绑定组合键，确保 `egui` 按键状态与默认行为完整。
+/// Extract and consume matched key-press events from this frame's `InputState`, in timestamp order.
+/// Preserve key-release events and unbound key combinations so `egui` state and default behavior remain intact.
 pub fn take_keyboard_actions(input: &mut InputState) -> Vec<ShortcutAction> {
     let mut actions = Vec::new();
     input.events.retain(|event| {
@@ -167,7 +167,7 @@ pub fn take_keyboard_actions(input: &mut InputState) -> Vec<ShortcutAction> {
     actions
 }
 
-/// 从 `InputState` 中提取并消费棋盘区域上的滚轮翻谱事件（放行带 `Ctrl`/`Alt`/`Cmd` 的缩放滚轮）。
+/// Extract and consume wheel-navigation events over the board from `InputState` (allow zoom scrolling with `Ctrl` / `Alt` / `Cmd`).
 pub fn take_wheel_actions(input: &mut InputState, wheel: &mut WheelNavigator) -> Vec<NavAction> {
     let mut actions = Vec::new();
     input.events.retain(|event| {
@@ -428,7 +428,7 @@ mod tests {
             key_event(Key::C, true, true, Modifiers::NONE),
             key_event(Key::Space, true, true, Modifiers::NONE),
             key_event(Key::X, true, false, Modifiers::NONE),
-            // 以下事件均应原样保留，不触发翻谱或落子。
+            // Preserve these events unchanged; they must not trigger navigation or a move.
             key_event(Key::P, true, false, Modifiers::CTRL),
             key_event(Key::ArrowLeft, true, false, Modifiers::ALT),
             key_event(Key::P, false, false, Modifiers::NONE),
@@ -460,7 +460,7 @@ mod tests {
     fn wheel_navigator_handles_lines_points_reversal_and_modifiers() {
         let mut wheel = WheelNavigator::default();
 
-        // 离散滚轮每格稳定步进 1 手（即使单格 delta 为 3.0 行）。
+        // Advance exactly one move per discrete wheel step (even when one step reports a delta of 3.0 rows).
         assert_eq!(
             wheel.push(MouseWheelUnit::Line, Vec2::new(0.0_f32, 1.0_f32), false),
             Some(NavAction::StepBack(1))
@@ -470,7 +470,7 @@ mod tests {
             Some(NavAction::StepForward(1))
         );
 
-        // 小数行增量累积过阈值后触发。
+        // Accumulate fractional row deltas until they cross the threshold.
         assert_eq!(
             wheel.push(MouseWheelUnit::Line, Vec2::new(0.0_f32, -0.6_f32), false),
             None
@@ -480,7 +480,7 @@ mod tests {
             Some(NavAction::StepForward(1))
         );
 
-        // 触控板像素增量跨阈值触发，反向滚动丢弃旧残差。
+        // Trigger navigation when touchpad pixel deltas cross the threshold; discard old residuals when direction reverses.
         assert_eq!(
             wheel.push(MouseWheelUnit::Point, Vec2::new(0.0_f32, -20.0_f32), false),
             None
@@ -494,7 +494,7 @@ mod tests {
             Some(NavAction::StepBack(1))
         );
 
-        // Shift 下兼容水平轴映射并按快进步长跳转；普通水平滑动忽略。
+        // With Shift, support horizontal-axis mapping and fast-step navigation; ignore ordinary horizontal scrolling.
         assert_eq!(
             wheel.push(MouseWheelUnit::Point, Vec2::new(-50.0_f32, 2.0_f32), false),
             None

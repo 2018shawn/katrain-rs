@@ -79,7 +79,7 @@ impl<'a> Parser<'a> {
     fn unexpected_char_desc(&self) -> String {
         match self.peek_char() {
             Some(ch) => format!("{ch:?}"),
-            None => "输入结束".to_string(),
+            None => "end of input".to_string(),
         }
     }
 
@@ -92,7 +92,7 @@ impl<'a> Parser<'a> {
                 self.pos += 1;
                 continue;
             }
-            // 兼容部分导谱器在属性值外部写入的字面量转义换行（`\r` / `\n`）。
+            // Accept literal escaped line breaks (`\r` / `\n`) emitted outside property values by some exporters.
             if matches!(self.bytes.get(self.pos..), Some([b'\\', b'r' | b'n', ..])) {
                 self.pos += 2;
                 continue;
@@ -104,7 +104,10 @@ impl<'a> Parser<'a> {
     fn parse_collection(&mut self) -> Result<Vec<RawTree>, CoreError> {
         self.skip_whitespace();
         if self.peek_byte().is_none() {
-            return Err(sgf_error(self.pos, "SGF 内容为空，缺少棋谱树"));
+            return Err(sgf_error(
+                self.pos,
+                "SGF input is empty; expected a game tree",
+            ));
         }
 
         let mut trees = Vec::new();
@@ -113,7 +116,7 @@ impl<'a> Parser<'a> {
                 return Err(sgf_error(
                     self.pos,
                     format!(
-                        "期望 '(' 开始棋谱树，实际遇到 {}",
+                        "Expected '(' to start a game tree, found {}",
                         self.unexpected_char_desc()
                     ),
                 ));
@@ -131,7 +134,7 @@ impl<'a> Parser<'a> {
             if stack.len() >= MAX_VARIATION_DEPTH {
                 return Err(sgf_error(
                     self.pos,
-                    format!("分支括号嵌套层数超过上限（{MAX_VARIATION_DEPTH}）"),
+                    format!("Variation nesting exceeds the limit ({MAX_VARIATION_DEPTH})"),
                 ));
             }
 
@@ -139,7 +142,7 @@ impl<'a> Parser<'a> {
             if self.peek_byte() != Some(b'(') {
                 return Err(sgf_error(
                     self.pos,
-                    format!("期望 '('，实际遇到 {}", self.unexpected_char_desc()),
+                    format!("Expected '(', found {}", self.unexpected_char_desc()),
                 ));
             }
             self.pos += 1;
@@ -158,7 +161,7 @@ impl<'a> Parser<'a> {
                     Some(b')') => {
                         self.pos += 1;
                         let Some(finished) = stack.pop() else {
-                            return Err(sgf_error(self.pos, "分支括号栈状态异常"));
+                            return Err(sgf_error(self.pos, "Invalid variation stack state"));
                         };
                         if let Some(parent) = stack.last_mut() {
                             parent.variations.push(finished);
@@ -170,7 +173,7 @@ impl<'a> Parser<'a> {
                         return Err(sgf_error(
                             self.pos,
                             format!(
-                                "期望 '('（子分支）或 ')'（结束分支），实际遇到 {}",
+                                "Expected '(' (child variation) or ')' (end of variation), found {}",
                                 self.unexpected_char_desc()
                             ),
                         ));
@@ -186,7 +189,7 @@ impl<'a> Parser<'a> {
             return Err(sgf_error(
                 self.pos,
                 format!(
-                    "期望 ';' 开始节点，实际遇到 {}",
+                    "Expected ';' to start a node, found {}",
                     self.unexpected_char_desc()
                 ),
             ));
@@ -201,7 +204,7 @@ impl<'a> Parser<'a> {
     }
 
     fn parse_node(&mut self) -> Result<RawNode, CoreError> {
-        self.pos += 1; // 跳过 ';'
+        self.pos += 1; // Skip ';'.
         let mut properties = Vec::new();
 
         loop {
@@ -213,7 +216,7 @@ impl<'a> Parser<'a> {
                     return Err(sgf_error(
                         self.pos,
                         format!(
-                            "期望属性名、';'、'(' 或 ')'，实际遇到 {}",
+                            "Expected a property name, ';', '(' or ')', found {}",
                             self.unexpected_char_desc()
                         ),
                     ));
@@ -228,7 +231,7 @@ impl<'a> Parser<'a> {
         let offset = self.pos;
         let mut ident = String::new();
 
-        // 兼容 SGF FF[1]-FF[3] 的混合大小写属性名（如 CoPyright -> CP）：仅保留大写字母。
+        // Support mixed-case SGF FF[1]-FF[3] property names (for example, CoPyright -> CP) by keeping uppercase letters only.
         while let Some(byte) = self.peek_byte() {
             if !byte.is_ascii_alphabetic() {
                 break;
@@ -244,7 +247,7 @@ impl<'a> Parser<'a> {
             return Err(sgf_error(
                 self.pos,
                 format!(
-                    "属性 {ident:?} 缺少 '[' 值列表，实际遇到 {}",
+                    "Property {ident:?} is missing a '[' value list, found {}",
                     self.unexpected_char_desc()
                 ),
             ));
@@ -265,7 +268,7 @@ impl<'a> Parser<'a> {
 
     fn parse_prop_value(&mut self) -> Result<String, CoreError> {
         let start = self.pos;
-        self.pos += 1; // 跳过 '['
+        self.pos += 1; // Skip '['.
         let mut value = String::new();
 
         while let Some(ch) = self.bump_char() {
@@ -273,10 +276,13 @@ impl<'a> Parser<'a> {
                 ']' => return Ok(value),
                 '\\' => {
                     let Some(escaped) = self.bump_char() else {
-                        return Err(sgf_error(start, "属性值在转义符 '\\' 后意外结束"));
+                        return Err(sgf_error(
+                            start,
+                            "Unexpected end of property value after escape character '\\'",
+                        ));
                     };
                     match escaped {
-                        // SGF FF[4] 软换行：反斜杠紧跟换行符时整体移除。
+                        // SGF FF[4] line continuation: remove a backslash immediately followed by a line break.
                         '\r' => {
                             if self.peek_byte() == Some(b'\n') {
                                 self.pos += 1;
@@ -306,21 +312,21 @@ impl<'a> Parser<'a> {
             }
         }
 
-        Err(sgf_error(start, "属性值未闭合，缺少 ']'"))
+        Err(sgf_error(start, "Unterminated property value; missing ']'"))
     }
 }
 
-/// 解析 SGF 文本并返回第一棵棋谱树（当前游标停留在根节点）。
+/// Parse SGF text and return the first game tree (the cursor remains at the root).
 ///
-/// 会完整校验后续棋谱树及尾部非空白字符，避免静默忽略截断或损坏内容。
+/// Validate subsequent game trees and trailing non-whitespace content instead of silently ignoring truncated or malformed input.
 pub fn parse_sgf(input: &str) -> Result<GameTree, CoreError> {
     parse_sgf_collection(input)?
         .into_iter()
         .next()
-        .ok_or_else(|| sgf_error(0, "SGF 内容为空，缺少棋谱树"))
+        .ok_or_else(|| sgf_error(0, "SGF input is empty; expected a game tree"))
 }
 
-/// 解析包含一棵或多棵顶层棋谱树的 SGF 集合。
+/// Parse an SGF collection containing one or more top-level game trees.
 pub fn parse_sgf_collection(input: &str) -> Result<Vec<GameTree>, CoreError> {
     let mut parser = Parser::new(input);
     let raw_trees = parser.parse_collection()?;
@@ -329,7 +335,10 @@ pub fn parse_sgf_collection(input: &str) -> Result<Vec<GameTree>, CoreError> {
 
 fn build_game_tree(raw_tree: RawTree) -> Result<GameTree, CoreError> {
     let Some(first_node) = raw_tree.nodes.first() else {
-        return Err(sgf_error(raw_tree.offset, "棋谱树缺少根节点"));
+        return Err(sgf_error(
+            raw_tree.offset,
+            "Game tree is missing its root node",
+        ));
     };
     let info = parse_game_info(first_node)?;
     let board_x = info.board_x;
@@ -347,13 +356,13 @@ fn build_game_tree(raw_tree: RawTree) -> Result<GameTree, CoreError> {
         for raw_node in nodes {
             let node_id = match cursor {
                 None => root_id,
-                Some(parent_id) => tree
-                    .append_child(parent_id, None)
-                    .ok_or_else(|| sgf_error(offset, "无法向棋谱树追加子节点"))?,
+                Some(parent_id) => tree.append_child(parent_id, None).ok_or_else(|| {
+                    sgf_error(offset, "Failed to append a child to the game tree")
+                })?,
             };
             let node = tree
                 .get_mut(node_id)
-                .ok_or_else(|| sgf_error(offset, "棋谱树节点索引无效"))?;
+                .ok_or_else(|| sgf_error(offset, "Invalid game tree node index"))?;
             apply_raw_node(node, &raw_node, board_x, board_y)?;
             cursor = Some(node_id);
         }
@@ -385,22 +394,22 @@ fn find_non_empty_trimmed(properties: &[RawProperty], key: &str) -> Option<Strin
 fn parse_axis(axis: &str, raw: &str, label: &str, offset: usize) -> Result<u8, CoreError> {
     let trimmed = axis.trim();
     if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(sgf_error(offset, format!("无效的{label} SZ[{raw}]")));
+        return Err(sgf_error(offset, format!("Invalid {label} in SZ[{raw}]")));
     }
     trimmed
         .parse::<u8>()
-        .map_err(|_| sgf_error(offset, format!("无效的{label} SZ[{raw}]")))
+        .map_err(|_| sgf_error(offset, format!("Invalid {label} in SZ[{raw}]")))
 }
 
 fn parse_board_size(raw: &str, offset: usize) -> Result<(u8, u8), CoreError> {
     let trimmed = raw.trim();
     let (width, height) = match trimmed.split_once(':') {
         Some((w_str, h_str)) => (
-            parse_axis(w_str, raw, "棋盘宽度", offset)?,
-            parse_axis(h_str, raw, "棋盘高度", offset)?,
+            parse_axis(w_str, raw, "board width", offset)?,
+            parse_axis(h_str, raw, "board height", offset)?,
         ),
         None => {
-            let size = parse_axis(trimmed, raw, "棋盘尺寸", offset)?;
+            let size = parse_axis(trimmed, raw, "board size", offset)?;
             (size, size)
         }
     };
@@ -416,7 +425,7 @@ fn parse_game_info(root: &RawNode) -> Result<GameInfo, CoreError> {
         if !trimmed.is_empty() && trimmed != "1" {
             return Err(sgf_error(
                 offset,
-                format!("不支持的 SGF 游戏类型 GM[{gm}]（仅支持围棋 GM[1]）"),
+                format!("Unsupported SGF game type GM[{gm}] (only Go GM[1] is supported)"),
             ));
         }
     }
@@ -464,7 +473,7 @@ fn parse_point_list_value(
         if start.x > end.x || start.y > end.y {
             return Err(sgf_error(
                 offset,
-                format!("无效的 SGF 压缩坐标范围：{raw:?}"),
+                format!("Invalid SGF compressed point range: {raw:?}"),
             ));
         }
         for y in start.y..=end.y {
@@ -486,12 +495,18 @@ fn parse_move_property(
     slot: &mut Option<(Color, Move)>,
 ) -> Result<(), CoreError> {
     if slot.is_some() {
-        return Err(sgf_error(prop.offset, "同一节点包含多个落子属性（B/W）"));
+        return Err(sgf_error(
+            prop.offset,
+            "A node contains multiple move properties (B/W)",
+        ));
     }
     let [raw_move] = prop.values.as_slice() else {
         return Err(sgf_error(
             prop.offset,
-            format!("落子属性 {} 只能包含 1 个值", prop.ident),
+            format!(
+                "Move property {} must contain exactly one value",
+                prop.ident
+            ),
         ));
     };
     let mv = Move::from_sgf(raw_move, board_x, board_y)?;
@@ -508,7 +523,10 @@ fn parse_player_color(raw: &str, offset: usize) -> Result<Option<Color>, CoreErr
     } else if trimmed.eq_ignore_ascii_case("W") {
         Ok(Some(Color::White))
     } else {
-        Err(sgf_error(offset, format!("无效的行棋方属性 PL[{raw}]")))
+        Err(sgf_error(
+            offset,
+            format!("Invalid next-player property PL[{raw}]"),
+        ))
     }
 }
 
@@ -546,7 +564,10 @@ fn apply_raw_node(
             }
             "PL" => {
                 let [raw_player] = prop.values.as_slice() else {
-                    return Err(sgf_error(prop.offset, "行棋方属性 PL 只能包含 1 个值"));
+                    return Err(sgf_error(
+                        prop.offset,
+                        "Next-player property PL must contain exactly one value",
+                    ));
                 };
                 if let Some(color) = parse_player_color(raw_player, prop.offset)? {
                     node.next_player = Some(color);
@@ -782,7 +803,7 @@ mod tests {
             ")".repeat(MAX_VARIATION_DEPTH + 1)
         );
         match parse_sgf(&deep).unwrap_err() {
-            CoreError::InvalidSgf { message, .. } => assert!(message.contains("嵌套")),
+            CoreError::InvalidSgf { message, .. } => assert!(message.contains("nesting")),
             other => panic!("expected nesting InvalidSgf, got {other:?}"),
         }
     }
