@@ -10,11 +10,15 @@ use egui::{
     Stroke, Vec2,
 };
 
+use crate::analysis_overlay;
 use crate::board_view::{self, BoardGeometry, BoardRenderParams, HoverPreview};
 use crate::engine::{self, EngineController, EngineStatus};
+use crate::graph_view::{self, GraphViewState};
 use crate::navigation::{self, NavAction, NavState, ShortcutAction, WheelNavigator};
-use go_core::{Color, CoreError, GameInfo, GameTree, Move, Point, Position};
-use std::path::PathBuf;
+use crate::sgf_io::{self, FileNotice, FileShortcut};
+use crate::tree_view::TreeViewState;
+use go_core::{Color, CoreError, GameInfo, GameTree, Move, NodeId, Point, Position};
+use std::path::{Path, PathBuf};
 
 const PRESET_BOARD_SIZES: [u8; 3] = [9, 13, 19];
 
@@ -28,6 +32,12 @@ const STATUS_WARN: Color32 = Color32::from_rgb(234, 179, 8);
 const STATUS_READY_HINT: Color32 = Color32::from_rgb(147, 197, 253);
 const STATUS_ERROR: Color32 = Color32::from_rgb(248, 113, 113);
 const STATUS_OK: Color32 = Color32::from_rgb(74, 222, 128);
+
+enum PendingAction {
+    NewBoard(u8),
+    OpenDialog,
+    OpenPath(PathBuf),
+}
 
 /// `katrain-app` 桌面端根状态。
 ///
@@ -46,6 +56,15 @@ pub(crate) struct KatrainApp {
     move_notice: Option<String>,
     wheel_nav: WheelNavigator,
     engine: EngineController,
+    show_hints: bool,
+    pv_notice: Option<String>,
+    tree_view: TreeViewState,
+    graph_view: GraphViewState,
+    current_file: Option<PathBuf>,
+    last_sgf_dir: Option<PathBuf>,
+    is_dirty: bool,
+    file_notice: Option<FileNotice>,
+    pending_action: Option<PendingAction>,
 }
 
 impl KatrainApp {
@@ -70,6 +89,15 @@ impl KatrainApp {
             move_notice: None,
             wheel_nav: WheelNavigator::default(),
             engine,
+            show_hints: true,
+            pv_notice: None,
+            tree_view: TreeViewState::default(),
+            graph_view: GraphViewState::default(),
+            current_file: None,
+            last_sgf_dir: None,
+            is_dirty: false,
+            file_notice: None,
+            pending_action: None,
         }
     }
 
@@ -79,18 +107,39 @@ impl KatrainApp {
             board_y: size,
             ..GameInfo::default()
         };
-        self.tree = GameTree::new(info);
-        let (position, position_error) = replay_current(&self.tree);
+        self.install_tree(GameTree::new(info), None, None, ctx);
+    }
+
+    fn install_tree(
+        &mut self,
+        tree: GameTree,
+        path: Option<PathBuf>,
+        file_notice: Option<FileNotice>,
+        ctx: &egui::Context,
+    ) {
+        let (position, position_error) = replay_current(&tree);
+        self.tree = tree;
         self.position = position;
         self.position_error = position_error;
-        self.move_notice = None;
+        self.move_notice = current_pass_notice(&self.tree);
+        self.pv_notice = None;
+        self.file_notice = file_notice;
+        if let Some(dir) = path.as_deref().and_then(sgf_io::non_empty_parent) {
+            self.last_sgf_dir = Some(dir.to_path_buf());
+        }
+        self.current_file = path;
+        self.is_dirty = false;
+        self.pending_action = None;
         self.wheel_nav.reset();
+        self.tree_view.invalidate();
         self.engine.on_tree_replaced(
             &self.tree,
             self.position.as_ref(),
             self.config.default_visits,
             ctx,
         );
+        self.sync_window_title(ctx);
+        ctx.request_repaint();
     }
 
     fn config_status_summary(&self) -> String {
@@ -118,8 +167,27 @@ impl KatrainApp {
                 ui.horizontal_centered(|ui| {
                     ui.strong("KaTrain-rs");
                     ui.separator();
-                    disabled_button(ui, "打开 SGF", "将在清单 #24 接入系统文件对话框");
-                    disabled_button(ui, "保存 SGF", "将在清单 #24 接入系统文件对话框");
+                    if ui
+                        .button("打开")
+                        .on_hover_text("打开 SGF 棋谱 (Ctrl+O)")
+                        .clicked()
+                    {
+                        self.request_action(PendingAction::OpenDialog, ctx);
+                    }
+                    if ui
+                        .button("保存")
+                        .on_hover_text("保存 SGF 棋谱 (Ctrl+S)")
+                        .clicked()
+                    {
+                        self.save_current_sgf(ctx);
+                    }
+                    if ui
+                        .button("另存为")
+                        .on_hover_text("另存为 SGF 棋谱 (Ctrl+Shift+S)")
+                        .clicked()
+                    {
+                        self.save_sgf_as(ctx);
+                    }
                     ui.separator();
 
                     let current_x = self.tree.info.board_x;
@@ -128,12 +196,14 @@ impl KatrainApp {
                         let selected = current_x == size && current_y == size;
                         if ui.selectable_label(selected, format!("{size}路")).clicked() && !selected
                         {
-                            self.reset_board(size, ctx);
+                            self.request_action(PendingAction::NewBoard(size), ctx);
                         }
                     }
 
                     ui.separator();
                     ui.toggle_value(&mut self.show_coords, "坐标");
+                    ui.toggle_value(&mut self.show_hints, "选点")
+                        .on_hover_text("显示或隐藏 AI 候选选点圆圈与悬停变化图预览");
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if self.engine.is_running() {
@@ -203,6 +273,16 @@ impl KatrainApp {
                         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                             let (text, tooltip, color) = if let Some(err) = &self.position_error {
                                 (err.clone(), Some(err.as_str()), STATUS_ERROR)
+                            } else if let Some(pv) = &self.pv_notice {
+                                (pv.clone(), Some(pv.as_str()), STATUS_READY_HINT)
+                            } else if let Some(notice) =
+                                self.file_notice.as_ref().filter(|n| n.is_error)
+                            {
+                                (
+                                    first_non_empty_line(&notice.text).to_string(),
+                                    Some(notice.text.as_str()),
+                                    STATUS_ERROR,
+                                )
                             } else if let Some(err) = self.engine.last_error() {
                                 (
                                     first_non_empty_line(err).to_string(),
@@ -211,6 +291,8 @@ impl KatrainApp {
                                 )
                             } else if let Some(notice) = &self.move_notice {
                                 (notice.clone(), None, STATUS_WARN)
+                            } else if let Some(notice) = &self.file_notice {
+                                (notice.text.clone(), None, STATUS_OK)
                             } else {
                                 (self.config_status_summary(), None, MUTED_TEXT)
                             };
@@ -241,21 +323,12 @@ impl KatrainApp {
                                 ui.add_space(8.0);
                                 self.render_nav_card(ui);
                                 ui.add_space(8.0);
-                                render_placeholder_card(
-                                    ui,
-                                    "胜率 / 目差曲线",
-                                    "待 #23 接入 egui_plot 双折线图",
-                                    150.0,
-                                );
+                                self.render_eval_graph_card(ui, "eval_graph_wide", 136.0_f32);
                                 ui.add_space(8.0);
-                                render_placeholder_card(
-                                    ui,
-                                    "变化图分支树",
-                                    "待 #22 绘制交互式分支树",
-                                    170.0,
-                                );
+                                self.render_branch_tree_card(ui, "branch_tree_wide", 170.0_f32);
                                 ui.add_space(8.0);
-                                self.render_comment_card(ui);
+                                // LayoutMode::Wide
+                                self.render_comment_card(ui, "comment_wide", 110.0_f32);
                             });
                     });
             }
@@ -277,22 +350,22 @@ impl KatrainApp {
                                     left.add_space(8.0);
                                     self.render_nav_card(left);
 
-                                    render_placeholder_card(
-                                        right,
-                                        "胜率 / 目差曲线",
-                                        "待 #23 接入 egui_plot",
-                                        84.0,
+                                    self.render_eval_graph_card(
+                                        left,
+                                        "eval_graph_compact",
+                                        88.0_f32,
                                     );
                                     right.add_space(8.0);
-                                    render_placeholder_card(
+                                    self.render_branch_tree_card(
                                         right,
-                                        "变化图分支树",
-                                        "待 #22 绘制分支树",
-                                        84.0,
+                                        "branch_tree_compact",
+                                        84.0_f32,
                                     );
+                                                                    // LayoutMode::Compact（col 保持本地原有的 left 或 right）
+                                    self.render_comment_card(left, "comment_compact", 72.0_f32);
                                 });
                                 ui.add_space(8.0);
-                                self.render_comment_card(ui);
+
                             });
                     });
             }
@@ -398,25 +471,6 @@ impl KatrainApp {
         });
     }
 
-    fn render_comment_card(&self, ui: &mut egui::Ui) {
-        let comment = self
-            .tree
-            .get(self.tree.current())
-            .map(|node| node.comment.as_str())
-            .unwrap_or_default();
-
-        card_frame().show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.strong("节点注释");
-            ui.add_space(4.0);
-            if comment.is_empty() {
-                ui.colored_label(MUTED_TEXT, "当前节点暂无注释");
-            } else {
-                ui.label(comment);
-            }
-        });
-    }
-
     fn render_board_area(&mut self, ctx: &egui::Context) {
         egui::CentralPanel::default()
             .frame(Frame::default().fill(CANVAS_BG).inner_margin(Margin::ZERO))
@@ -449,11 +503,53 @@ impl KatrainApp {
                     self.wheel_nav.reset();
                 }
 
-                let hover = response
+                let hovered_point = response
                     .hover_pos()
-                    .and_then(|pos| geom.and_then(|g| g.hit_test(pos)))
-                    .and_then(|point| build_hover_preview(self.position.as_ref()?, point));
-                if let Some(preview) = hover {
+                    .and_then(|pos| geom.and_then(|g| g.hit_test(pos)));
+
+                let current_analysis = self
+                    .show_hints
+                    .then(|| self.engine.analysis_for(&self.tree, self.tree.current()))
+                    .flatten();
+                let markers = match (&self.position, current_analysis) {
+                    (Some(position), Some(update)) => {
+                        analysis_overlay::collect_candidate_markers(position, update)
+                    }
+                    _ => Vec::new(),
+                };
+                let perspective = self.graph_view.perspective;
+                let pv_preview = match (&self.position, current_analysis, hovered_point) {
+                    (Some(position), Some(update), Some(point)) => {
+                        analysis_overlay::find_marker(&markers, point).and_then(|marker| {
+                            analysis_overlay::build_pv_preview(
+                                position,
+                                update,
+                                marker,
+                                perspective,
+                            )
+                        })
+                    }
+                    _ => None,
+                };
+
+                let new_pv_notice = pv_preview
+                    .as_ref()
+                    .map(|preview| preview.status_summary.clone());
+                if self.pv_notice != new_pv_notice {
+                    self.pv_notice = new_pv_notice;
+                    // 底栏在本帧较早阶段已渲染，仅在悬停变化图切换时补绘 1 帧后恢复零轮询。
+                    ctx.request_repaint();
+                }
+
+                let hover = if pv_preview.is_some() {
+                    None
+                } else {
+                    hovered_point
+                        .and_then(|point| build_hover_preview(self.position.as_ref()?, point))
+                };
+                if pv_preview.is_some() {
+                    ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                } else if let Some(preview) = hover {
                     let icon = if preview.legal {
                         egui::CursorIcon::PointingHand
                     } else {
@@ -464,17 +560,57 @@ impl KatrainApp {
 
                 let painter = ui.painter_at(canvas_rect);
                 if let Some(position) = &self.position {
-                    let board = position.board();
-                    let params = BoardRenderParams {
-                        width: board.width(),
-                        height: board.height(),
-                        last_move: self.last_move_point(),
-                        show_coords: self.show_coords,
-                        hover,
-                    };
-                    board_view::paint_board(&painter, board_rect, params, |point| {
-                        board.get(point).ok().flatten()
-                    });
+                    if let Some(preview) = &pv_preview {
+                        let preview_board = preview.position.board();
+                        let params = BoardRenderParams {
+                            width: preview_board.width(),
+                            height: preview_board.height(),
+                            last_move: None,
+                            show_coords: self.show_coords,
+                            hover: None,
+                        };
+                        board_view::paint_board(&painter, board_rect, params, |point| {
+                            if preview.contains_stone(point) {
+                                None
+                            } else {
+                                preview_board.get(point).ok().flatten()
+                            }
+                        });
+                        board_view::with_snapped_board(
+                            &painter,
+                            board_rect,
+                            preview_board.width(),
+                            preview_board.height(),
+                            |g, pos_of| {
+                                analysis_overlay::paint_pv_preview(&painter, g, pos_of, preview);
+                            },
+                        );
+                    } else {
+                        let board = position.board();
+                        let params = BoardRenderParams {
+                            width: board.width(),
+                            height: board.height(),
+                            last_move: self.last_move_point(),
+                            show_coords: self.show_coords,
+                            hover,
+                        };
+                        board_view::paint_board(&painter, board_rect, params, |point| {
+                            board.get(point).ok().flatten()
+                        });
+                        if !markers.is_empty() {
+                            board_view::with_snapped_board(
+                                &painter,
+                                board_rect,
+                                board.width(),
+                                board.height(),
+                                |g, pos_of| {
+                                    analysis_overlay::paint_candidate_markers(
+                                        &painter, g, pos_of, &markers,
+                                    );
+                                },
+                            );
+                        }
+                    }
                 } else {
                     ui.scope_builder(egui::UiBuilder::new().max_rect(canvas_rect), |ui| {
                         ui.centered_and_justified(|ui| {
@@ -508,7 +644,21 @@ impl KatrainApp {
             return;
         }
 
+        let parent_id = self.tree.current();
+        let prev_child_count = self
+            .tree
+            .get(parent_id)
+            .map_or(0, |node| node.children.len());
         self.tree.play_or_select(color, mv);
+        let added_new_node = self
+            .tree
+            .get(parent_id)
+            .is_some_and(|node| node.children.len() != prev_child_count);
+        if added_new_node {
+            self.tree_view.invalidate();
+            self.mark_dirty(ctx);
+        }
+        self.file_notice = None;
         let (position, position_error) = replay_current(&self.tree);
         self.position = position;
         self.position_error = position_error;
@@ -527,7 +677,7 @@ impl KatrainApp {
     }
 
     fn handle_keyboard_shortcuts(&mut self, ctx: &egui::Context) {
-        if ctx.wants_keyboard_input() {
+        if self.pending_action.is_some() || ctx.wants_keyboard_input() {
             return;
         }
         let actions = ctx.input_mut(navigation::take_keyboard_actions);
@@ -559,6 +709,7 @@ impl KatrainApp {
         if !navigation::apply_nav_action(&mut self.tree, action) {
             return false;
         }
+        self.file_notice = None;
         let (position, position_error) = replay_current(&self.tree);
         self.position = position;
         self.position_error = position_error;
@@ -568,17 +719,37 @@ impl KatrainApp {
         true
     }
 
+    fn select_node(&mut self, node_id: NodeId, ctx: &egui::Context) {
+        if self.tree.current() == node_id || !self.tree.set_current(node_id) {
+            return;
+        }
+        let (position, position_error) = replay_current(&self.tree);
+        self.position = position;
+        self.position_error = position_error;
+        self.move_notice = current_pass_notice(&self.tree);
+        self.pv_notice = None;
+        self.file_notice = None;
+        self.engine.on_current_node_changed(
+            &self.tree,
+            self.position.as_ref(),
+            self.config.default_visits,
+            ctx,
+        );
+        ctx.request_repaint();
+    }
+
     fn render_analysis_summary(&self, ui: &mut egui::Ui, board_x: u8, board_y: u8) {
         let current_id = self.tree.current();
         if let Some(update) = self.engine.analysis_for(&self.tree, current_id) {
             let root = &update.root;
-            let win_pct = (root.black_winrate * 100.0).clamp(0.0, 100.0);
-            ui.label(format!(
-                "黑胜率 {win_pct:.1}% · 黑目差 {:+.1}",
-                root.black_score_lead
+            let perspective = self.graph_view.perspective;
+            ui.label(graph_view::format_eval_brief(
+                root.black_winrate,
+                root.black_score_lead,
+                perspective,
             ));
             ui.add_space(2.0_f32);
-            render_winrate_bar(ui, root.black_winrate);
+            render_winrate_bar(ui, root.black_winrate, perspective);
             ui.add_space(2.0_f32);
 
             let phase = if update.is_during_search {
@@ -606,6 +777,257 @@ impl KatrainApp {
         };
         ui.colored_label(color, hint);
     }
+
+    fn render_branch_tree_card(&mut self, ui: &mut egui::Ui, id_salt: &str, body_height: f32) {
+        let perspective = self.graph_view.perspective;
+        let mut clicked = None;
+        card_frame().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            let tree = &self.tree;
+            let engine = &self.engine;
+            clicked = self
+                .tree_view
+                .show(ui, id_salt, body_height, tree, perspective, |node_id| {
+                    engine.analysis_for(tree, node_id)
+                });
+        });
+        if let Some(node_id) = clicked {
+            self.select_node(node_id, ui.ctx());
+        }
+    }
+
+    fn render_eval_graph_card(&mut self, ui: &mut egui::Ui, id_salt: &str, body_height: f32) {
+        let prev_perspective = self.graph_view.perspective;
+        let mut clicked = None;
+        card_frame().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            let tree = &self.tree;
+            let engine = &self.engine;
+            clicked = self
+                .graph_view
+                .show(ui, id_salt, body_height, tree, |node_id| {
+                    engine.analysis_for(tree, node_id)
+                });
+        });
+        if self.graph_view.perspective != prev_perspective {
+            // 对局信息卡在本帧更早阶段已绘制，补绘 1 帧同步视角文案与胜率条后恢复零轮询。
+            ui.ctx().request_repaint();
+        }
+        if let Some(node_id) = clicked {
+            self.select_node(node_id, ui.ctx());
+        }
+    }
+
+    pub fn open_sgf_path(&mut self, path: PathBuf, ctx: &egui::Context) {
+        match sgf_io::read_sgf_file(&path) {
+            Ok(loaded) => {
+                let name = sgf_io::display_file_name(&path);
+                let text = if loaded.game_count > 1 {
+                    format!(
+                        "已打开 {name}（共 {} 局，当前载入第 1 局 · {} 节点）",
+                        loaded.game_count, loaded.node_count
+                    )
+                } else {
+                    format!("已打开 {name}（{} 节点）", loaded.node_count)
+                };
+                tracing::info!(
+                    path = %path.display(),
+                    games = loaded.game_count,
+                    nodes = loaded.node_count,
+                    "已加载 SGF 棋谱"
+                );
+                self.install_tree(loaded.tree, Some(path), Some(FileNotice::ok(text)), ctx);
+            }
+            Err(err) => {
+                tracing::warn!(path = %path.display(), "{err}");
+                self.file_notice = Some(FileNotice::error(err));
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    fn open_sgf_dialog(&mut self, ctx: &egui::Context) {
+        let initial_dir =
+            sgf_io::initial_dialog_dir(self.current_file.as_deref(), self.last_sgf_dir.as_deref());
+        if let Some(path) = sgf_io::pick_open_path(initial_dir.as_deref()) {
+            self.open_sgf_path(path, ctx);
+        }
+    }
+
+    fn save_current_sgf(&mut self, ctx: &egui::Context) -> bool {
+        if let Some(path) = self.current_file.clone() {
+            self.save_sgf_to_path(path, ctx)
+        } else {
+            self.save_sgf_as(ctx)
+        }
+    }
+
+    fn save_sgf_as(&mut self, ctx: &egui::Context) -> bool {
+        let initial_dir =
+            sgf_io::initial_dialog_dir(self.current_file.as_deref(), self.last_sgf_dir.as_deref());
+        let default_name =
+            sgf_io::default_save_filename(&self.tree.info, self.current_file.as_deref());
+        let Some(path) = sgf_io::pick_save_path(initial_dir.as_deref(), &default_name) else {
+            return false;
+        };
+        self.save_sgf_to_path(path, ctx)
+    }
+
+    fn save_sgf_to_path(&mut self, path: PathBuf, ctx: &egui::Context) -> bool {
+        let path = sgf_io::ensure_sgf_extension(path);
+        match sgf_io::write_sgf_file(&path, &self.tree) {
+            Ok(()) => {
+                let name = sgf_io::display_file_name(&path);
+                tracing::info!(path = %path.display(), "已保存 SGF 棋谱");
+                if let Some(dir) = sgf_io::non_empty_parent(&path) {
+                    self.last_sgf_dir = Some(dir.to_path_buf());
+                }
+                self.current_file = Some(path);
+                self.is_dirty = false;
+                self.file_notice = Some(FileNotice::ok(format!("已保存 {name}")));
+                self.sync_window_title(ctx);
+                ctx.request_repaint();
+                true
+            }
+            Err(err) => {
+                tracing::error!(path = %path.display(), "{err}");
+                self.file_notice = Some(FileNotice::error(err));
+                ctx.request_repaint();
+                false
+            }
+        }
+    }
+
+    fn request_action(&mut self, action: PendingAction, ctx: &egui::Context) {
+        if self.is_dirty {
+            self.pending_action = Some(action);
+            ctx.request_repaint();
+        } else {
+            self.execute_pending_action(action, ctx);
+        }
+    }
+
+    fn execute_pending_action(&mut self, action: PendingAction, ctx: &egui::Context) {
+        match action {
+            PendingAction::NewBoard(size) => self.reset_board(size, ctx),
+            PendingAction::OpenDialog => self.open_sgf_dialog(ctx),
+            PendingAction::OpenPath(path) => self.open_sgf_path(path, ctx),
+        }
+    }
+
+    fn handle_dropped_files(&mut self, ctx: &egui::Context) {
+        let dropped_path = ctx.input(|input| {
+            input
+                .raw
+                .dropped_files
+                .iter()
+                .find_map(|file| file.path.clone())
+        });
+        if let Some(path) = dropped_path {
+            self.request_action(PendingAction::OpenPath(path), ctx);
+        }
+    }
+
+    fn handle_file_shortcuts(&mut self, ctx: &egui::Context) {
+        if self.pending_action.is_some() || ctx.wants_keyboard_input() {
+            return;
+        }
+        let Some(shortcut) = ctx.input_mut(sgf_io::take_file_shortcut) else {
+            return;
+        };
+        match shortcut {
+            FileShortcut::Open => self.request_action(PendingAction::OpenDialog, ctx),
+            FileShortcut::Save => {
+                self.save_current_sgf(ctx);
+            }
+            FileShortcut::SaveAs => {
+                self.save_sgf_as(ctx);
+            }
+        }
+    }
+
+    fn mark_dirty(&mut self, ctx: &egui::Context) {
+        if !self.is_dirty {
+            self.is_dirty = true;
+            self.sync_window_title(ctx);
+        }
+    }
+
+    fn sync_window_title(&self, ctx: &egui::Context) {
+        let title =
+            sgf_io::format_window_title("KaTrain-rs", self.current_file.as_deref(), self.is_dirty);
+        ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+    }
+
+    fn render_unsaved_dialog(&mut self, ctx: &egui::Context) {
+        if self.pending_action.is_none() {
+            return;
+        }
+        let target_name = self
+            .current_file
+            .as_deref()
+            .map(sgf_io::display_file_name)
+            .unwrap_or_else(|| "当前未命名棋谱".to_string());
+        let mut choice = None;
+        egui::Window::new("未保存的更改")
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.label(format!(
+                    "{target_name} 有未保存的新落子或分支，是否先保存？"
+                ));
+                ui.add_space(10.0_f32);
+                ui.horizontal(|ui| {
+                    if ui.button("保存并继续").clicked() {
+                        choice = Some(0_u8);
+                    }
+                    if ui.button("放弃更改").clicked() {
+                        choice = Some(1_u8);
+                    }
+                    if ui.button("取消").clicked() {
+                        choice = Some(2_u8);
+                    }
+                });
+            });
+        if let Some(code) = choice
+            && let Some(action) = self.pending_action.take()
+        {
+            match code {
+                0 => {
+                    if self.save_current_sgf(ctx) {
+                        self.execute_pending_action(action, ctx);
+                    }
+                }
+                1 => self.execute_pending_action(action, ctx),
+                _ => {}
+            }
+        }
+    }
+
+    fn render_comment_card(&self, ui: &mut egui::Ui, id_salt: &str, max_height: f32) {
+        let comment = self
+            .tree
+            .get(self.tree.current())
+            .map(|node| node.comment.trim())
+            .unwrap_or("");
+        card_frame().show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.strong("节点注释");
+            ui.add_space(2.0_f32);
+            ScrollArea::vertical()
+                .id_salt(id_salt)
+                .max_height(max_height)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    if comment.is_empty() {
+                        ui.colored_label(MUTED_TEXT, "当前节点无注释");
+                    } else {
+                        ui.add(Label::new(comment).wrap());
+                    }
+                });
+        });
+    }
 }
 
 impl eframe::App for KatrainApp {
@@ -618,6 +1040,8 @@ impl eframe::App for KatrainApp {
             self.position.as_ref(),
             self.config.default_visits,
         );
+        self.handle_dropped_files(ctx);
+        self.handle_file_shortcuts(ctx);
         self.handle_keyboard_shortcuts(ctx);
         self.render_top_bar(ctx);
         self.render_status_bar(ctx);
@@ -626,6 +1050,7 @@ impl eframe::App for KatrainApp {
         self.last_mode = metrics.mode;
         self.render_sidebar(ctx, metrics);
         self.render_board_area(ctx);
+        self.render_unsaved_dialog(ctx);
 
         if self.last_mode != prev_mode || self.last_board_px != prev_board_px {
             ctx.request_repaint();
@@ -668,31 +1093,12 @@ fn card_frame() -> Frame {
         .inner_margin(Margin::same(10))
 }
 
-fn disabled_button(ui: &mut egui::Ui, label: &str, hint: &str) {
-    ui.add_enabled(false, egui::Button::new(label))
-        .on_disabled_hover_text(hint);
-}
-
 fn render_player_row(ui: &mut egui::Ui, marker: &str, name: &str, captures: u32) {
     ui.horizontal(|ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.colored_label(MUTED_TEXT, format!("提子 {captures}"));
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 ui.add(Label::new(format!("{marker} {name}")).truncate());
-            });
-        });
-    });
-}
-
-fn render_placeholder_card(ui: &mut egui::Ui, title: &str, hint: &str, body_height: f32) {
-    card_frame().show(ui, |ui| {
-        ui.set_min_width(ui.available_width());
-        ui.strong(title);
-        ui.add_space(4.0);
-        let width = ui.available_width().max(0.0);
-        ui.allocate_ui(Vec2::new(width, body_height), |ui| {
-            ui.centered_and_justified(|ui| {
-                ui.colored_label(MUTED_TEXT, hint);
             });
         });
     });
@@ -774,17 +1180,32 @@ fn first_non_empty_line(text: &str) -> &str {
         .unwrap_or_else(|| text.trim())
 }
 
-fn render_winrate_bar(ui: &mut egui::Ui, black_winrate: f64) {
-    let ratio = (black_winrate as f32).clamp(0.0_f32, 1.0_f32);
+fn render_winrate_bar(ui: &mut egui::Ui, black_winrate: f64, perspective: Color) {
+    let left_ratio = graph_view::side_winrate(black_winrate, perspective);
+    let (left_fill, right_fill) = match perspective {
+        Color::Black => (
+            Color32::from_rgb(28, 30, 36),
+            Color32::from_rgb(228, 226, 220),
+        ),
+        Color::White => (
+            Color32::from_rgb(228, 226, 220),
+            Color32::from_rgb(28, 30, 36),
+        ),
+    };
+    let ratio = if left_ratio.is_finite() {
+        (left_ratio as f32).clamp(0.0_f32, 1.0_f32)
+    } else {
+        0.0_f32
+    };
     let width = ui.available_width().max(0.0_f32);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 6.0_f32), Sense::hover());
     let painter = ui.painter();
     let rounding = CornerRadius::same(3);
-    painter.rect_filled(rect, rounding, Color32::from_rgb(228, 226, 220));
-    let black_width = rect.width() * ratio;
-    if black_width > 0.0_f32 {
-        let black_rect = egui::Rect::from_min_size(rect.min, Vec2::new(black_width, rect.height()));
-        painter.rect_filled(black_rect, rounding, Color32::from_rgb(28, 30, 36));
+    painter.rect_filled(rect, rounding, right_fill);
+    let left_width = rect.width() * ratio;
+    if left_width > 0.0_f32 {
+        let left_rect = egui::Rect::from_min_size(rect.min, Vec2::new(left_width, rect.height()));
+        painter.rect_filled(left_rect, rounding, left_fill);
     }
     painter.rect_stroke(
         rect,

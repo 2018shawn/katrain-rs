@@ -156,6 +156,23 @@ pub fn paint_board(
     paint_hover(painter, &geom, &axes, params.hover, &stone_at);
 }
 
+/// 复用与 `paint_board` 完全一致的物理像素对齐交点坐标绘制上层分析叠加层。
+pub fn with_snapped_board(
+    painter: &Painter,
+    available: Rect,
+    width: u8,
+    height: u8,
+    draw: impl FnOnce(&BoardGeometry, &dyn Fn(Point) -> Option<Pos2>),
+) {
+    let Some(geom) = BoardGeometry::compute(available, width, height) else {
+        return;
+    };
+    let widths = GridWidths::from_cell_size(geom.cell_size);
+    let axes = SnappedAxes::compute(&geom, widths, painter.ctx().pixels_per_point());
+    let pos_of = |point| axes.pos(point);
+    draw(&geom, &pos_of);
+}
+
 /// 按棋盘宽高返回标准星位（星 / 边星 / 天元）列表。
 pub fn star_points(width: u8, height: u8) -> Vec<Point> {
     if width == 0 || height == 0 || width > MAX_BOARD_SIZE || height > MAX_BOARD_SIZE {
