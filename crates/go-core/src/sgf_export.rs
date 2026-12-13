@@ -230,14 +230,42 @@ mod tests {
     }
 
     #[test]
-    fn preserves_foxwq_app_and_komi_on_roundtrip() {
-        let original = parse_sgf("(;KM[375]AP[foxwq:1.0]RU[JP])").unwrap();
-        let exported = export_sgf(&original).unwrap();
-        let reparsed = parse_sgf(&exported).unwrap();
+    fn preserves_app_and_normalized_komi_on_roundtrip() {
+        let cases = [
+            (
+                "(;KM[375]AP[foxwq:1.0]RU[JP])",
+                "foxwq:1.0",
+                Rules::Japanese,
+                7.5,
+            ),
+            (
+                "(;KM[650]AP[TXWQ]RU[Japanese])",
+                "TXWQ",
+                Rules::Japanese,
+                6.5,
+            ),
+            (
+                "(;KM[375]AP[GNU Go:3.8]RU[Chinese])",
+                "GNU Go:3.8",
+                Rules::Chinese,
+                7.5,
+            ),
+            (
+                "(;KM[375]AP[KaTrain:1.19.0]RU[Chinese])",
+                "KaTrain:1.19.0",
+                Rules::Chinese,
+                7.5,
+            ),
+        ];
+        for (sgf, expected_app, expected_rules, expected_komi) in cases {
+            let original = parse_sgf(sgf).unwrap();
+            let exported = export_sgf(&original).unwrap();
+            let reparsed = parse_sgf(&exported).unwrap();
 
-        assert_eq!(reparsed.info.application.as_deref(), Some("foxwq:1.0"));
-        assert_eq!(reparsed.info.rules, Rules::Japanese);
-        assert!((reparsed.info.komi - 375.0).abs() <= f32::EPSILON);
+            assert_eq!(reparsed.info.application.as_deref(), Some(expected_app));
+            assert_eq!(reparsed.info.rules, expected_rules);
+            assert!((reparsed.info.komi - expected_komi).abs() <= f32::EPSILON);
+        }
     }
 
     #[test]

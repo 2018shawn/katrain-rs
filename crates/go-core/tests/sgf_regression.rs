@@ -2,7 +2,7 @@ use go_core::{
     Color, GameTree, Move, NodeId, Point, Rules, export_sgf, parse_sgf, parse_sgf_collection,
     replay_position,
 };
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -25,6 +25,7 @@ struct FileOutcome {
     roundtrip_errors: Vec<String>,
     mainline_replay_errors: Vec<String>,
     variation_replay_errors: Vec<String>,
+    komi_counts: BTreeMap<String, usize>,
 }
 
 #[derive(Default)]
@@ -41,6 +42,7 @@ struct CorpusReport {
     roundtrip_errors: Vec<String>,
     mainline_replay_errors: Vec<String>,
     variation_replay_errors: Vec<String>,
+    komi_counts: BTreeMap<String, usize>,
 }
 
 impl CorpusReport {
@@ -56,6 +58,9 @@ impl CorpusReport {
             .extend(outcome.mainline_replay_errors);
         self.variation_replay_errors
             .extend(outcome.variation_replay_errors);
+        for (key, count) in outcome.komi_counts {
+            *self.komi_counts.entry(key).or_insert(0) += count;
+        }
     }
 
     fn has_failures(&self, strict_variations: bool) -> bool {
@@ -260,6 +265,8 @@ fn inspect_sgf_text(label: &str, content: &str) -> FileOutcome {
                 .variation_replay_errors
                 .push(format!("{tag}: {err}"));
         }
+        let komi_key = format!("({}, {})", tree.info.rules, tree.info.komi);
+        *outcome.komi_counts.entry(komi_key).or_insert(0) += 1;
     }
     outcome
 }
@@ -404,6 +411,16 @@ fn builtin_cases() -> Vec<BuiltinCase> {
             sgf: r"(;GM[1]FF[4]\r\nSZ[19]\r\nGN[测试 <解说>]\r\n;B[pd]\r\n;W[dd])",
             expected_games: 1,
         },
+        BuiltinCase {
+            name: "txwq_japanese_komi_650",
+            sgf: "(;GM[1]FF[4]AP[TXWQ]SZ[19]RU[Japanese]KM[650]HA[0];B[pd];W[dd])",
+            expected_games: 1,
+        },
+        BuiltinCase {
+            name: "resaved_txwq_chinese_komi_375",
+            sgf: "(;GM[1]FF[4]AP[KaTrain:1.19.0]SZ[19]RU[Chinese]KM[375]HA[0];B[pd];W[dd])",
+            expected_games: 1,
+        },
     ]
 }
 
@@ -481,7 +498,15 @@ fn builtin_dialect_semantics_match_expectations() {
 
     let foxwq = parse_sgf(get_case("foxwq_explicit_app_isolation")).unwrap();
     assert_eq!(foxwq.info.rules, Rules::Japanese);
-    assert!((foxwq.info.komi - 375.0).abs() <= f32::EPSILON);
+    assert!((foxwq.info.komi - 7.5).abs() <= f32::EPSILON);
+
+    let txwq_jp = parse_sgf(get_case("txwq_japanese_komi_650")).unwrap();
+    assert_eq!(txwq_jp.info.rules, Rules::Japanese);
+    assert!((txwq_jp.info.komi - 6.5).abs() <= f32::EPSILON);
+
+    let resaved = parse_sgf(get_case("resaved_txwq_chinese_komi_375")).unwrap();
+    assert_eq!(resaved.info.rules, Rules::Chinese);
+    assert!((resaved.info.komi - 7.5).abs() <= f32::EPSILON);
 
     let handicap = parse_sgf(get_case("kgs_handicap_4_japanese")).unwrap();
     assert_eq!(
@@ -607,6 +632,8 @@ fn batch_regression_on_real_sgf_corpus() {
         report.total_nodes,
         started.elapsed(),
     );
+    eprintln!("规则与贴目分布: {:?}", report.komi_counts);
+
     print_bucket("PANIC", &report.panics);
     print_bucket("IO 错误", &report.io_errors);
     print_bucket("非 UTF-8 编码", &report.non_utf8);

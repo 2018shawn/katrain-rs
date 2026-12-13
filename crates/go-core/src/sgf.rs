@@ -1,6 +1,6 @@
 use crate::board::validate_board_size;
 use crate::error::CoreError;
-use crate::rules::normalize_komi_with_app;
+use crate::rules::normalize_komi_for_rules;
 use crate::tree::{GameNode, GameTree};
 use crate::types::{Color, GameInfo, Move, Point, Rules};
 
@@ -427,8 +427,9 @@ fn parse_game_info(root: &RawNode) -> Result<GameInfo, CoreError> {
     };
 
     let application = find_non_empty_trimmed(props, "AP");
+    let rules = Rules::parse_or_default(find_first_raw_value(props, "RU").map(|(_, value)| value));
     let raw_komi = find_first_raw_value(props, "KM").map(|(_, value)| value);
-    let komi = normalize_komi_with_app(raw_komi, application.as_deref());
+    let komi = normalize_komi_for_rules(raw_komi, rules);
     let handicap = find_first_raw_value(props, "HA")
         .and_then(|(_, raw)| raw.trim().parse::<u8>().ok())
         .unwrap_or(0);
@@ -605,9 +606,19 @@ mod tests {
         assert_eq!(root.next_player, Some(Color::White));
 
         let fox = parse_sgf("(;KM[375]AP[foxwq:1.0]RU[JP])").unwrap();
-        assert_komi_eq(fox.info.komi, 375.0);
+        assert_komi_eq(fox.info.komi, 7.5);
         assert_eq!(fox.info.rules, Rules::Japanese);
         assert_eq!(fox.info.application.as_deref(), Some("foxwq:1.0"));
+
+        let txwq_jp = parse_sgf("(;KM[650]RU[Japanese]AP[TXWQ])").unwrap();
+        assert_komi_eq(txwq_jp.info.komi, 6.5);
+        assert_eq!(txwq_jp.info.rules, Rules::Japanese);
+
+        for resaved_app in ["GNU Go:3.8", "KaTrain:1.19.0"] {
+            let sgf = format!("(;AP[{resaved_app}]RU[Chinese]KM[375])");
+            let parsed = parse_sgf(&sgf).unwrap();
+            assert_komi_eq(parsed.info.komi, 7.5);
+        }
 
         let no_app = parse_sgf("(;KM[375])").unwrap();
         assert_komi_eq(no_app.info.komi, 7.5);

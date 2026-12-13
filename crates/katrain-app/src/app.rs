@@ -1,24 +1,24 @@
+use crate::analysis_overlay;
+use crate::board_view::{self, BoardGeometry, BoardRenderParams, HoverPreview};
 use crate::config::{AppConfig, LoadedConfig};
+
+use crate::engine::{self, EngineController, EngineStatus};
 use crate::fonts;
+use crate::graph_view::{self, GraphViewState};
 use crate::layout::{
     BOARD_OUTER_PADDING, LayoutMetrics, LayoutMode, STATUS_BAR_HEIGHT, TOP_BAR_HEIGHT,
     compute_layout, fit_board_rect,
 };
+use crate::navigation::{self, NavAction, NavState, ShortcutAction, WheelNavigator};
+use crate::sgf_io::{self, FileNotice, FileShortcut};
+use crate::tree_view::TreeViewState;
 
 use egui::{
     Align, Color32, CornerRadius, Frame, Label, Layout, Margin, RichText, ScrollArea, Sense,
     Stroke, Vec2,
 };
-
-use crate::analysis_overlay;
-use crate::board_view::{self, BoardGeometry, BoardRenderParams, HoverPreview};
-use crate::engine::{self, EngineController, EngineStatus};
-use crate::graph_view::{self, GraphViewState};
-use crate::navigation::{self, NavAction, NavState, ShortcutAction, WheelNavigator};
-use crate::sgf_io::{self, FileNotice, FileShortcut};
-use crate::tree_view::TreeViewState;
 use go_core::{Color, CoreError, GameInfo, GameTree, Move, NodeId, Point, Position};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 const PRESET_BOARD_SIZES: [u8; 3] = [9, 13, 19];
 
@@ -361,11 +361,10 @@ impl KatrainApp {
                                         "branch_tree_compact",
                                         84.0_f32,
                                     );
-                                                                    // LayoutMode::Compact（col 保持本地原有的 left 或 right）
+                                    // LayoutMode::Compact（col 保持本地原有的 left 或 right）
                                     self.render_comment_card(left, "comment_compact", 72.0_f32);
                                 });
                                 ui.add_space(8.0);
-
                             });
                     });
             }

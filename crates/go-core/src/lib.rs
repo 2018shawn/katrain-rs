@@ -15,7 +15,7 @@ pub use error::CoreError;
 pub use group::Group;
 pub use position::Position;
 pub use replay::replay_position;
-pub use rules::{DEFAULT_KOMI, normalize_komi, normalize_komi_with_app};
+pub use rules::{DEFAULT_KOMI, normalize_komi, normalize_komi_for_rules};
 pub use sgf::{parse_sgf, parse_sgf_collection};
 pub use sgf_export::export_sgf;
 pub use tree::{GameNode, GameTree, NodeId};
