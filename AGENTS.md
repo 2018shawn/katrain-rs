@@ -1,110 +1,167 @@
 # AGENTS.md
 
-本项目是使用 **Rust + egui** 重写的 KaTrain 桌面围棋复盘前端，底层复用原生 C++ 引擎 **KataGo (Analysis Engine)**。
-所有 AI 编程代理在修改任何代码前，必须先遵守本文件约束。
+`KaTrain-rs` is a desktop Go review frontend rewritten in **Rust + egui**, backed by the native C++ **KataGo Analysis Engine**.
+All AI coding agents MUST read and follow this document before editing repository files.
+This file is maintained exclusively in English as the single source of truth.
 
 ---
 
-## 1. Workspace 架构与依赖边界
+## 1. Workspace Architecture & Dependency Boundaries
 
-仓库严格划分为三个 crate，禁止跨层循环依赖或将逻辑塞错位置：
+This repository uses Rust **edition 2024** (Cargo resolver `2`) and is split into three crates under `crates/`. Cross-layer cyclic dependencies and misplaced logic are forbidden.
 
-| Crate | 职责 | 允许的依赖范围 | 禁止事项 |
+| Crate | Responsibility | Allowed Dependencies | Forbidden |
 | :--- | :--- | :--- | :--- |
-| `go-core` | 棋盘状态、落子规则（气/提子/自杀/劫）、贴目与规则规范化、Arena 索引 SGF 树、SGF 词法语法解析与序列化 | 仅纯 Rust 及轻量基础库（如 `thiserror`、`serde`） | 禁止引入 `tokio`、`egui`、`eframe`、文件对话框或任何 I/O / 异步运行时依赖 |
-| `katago-client` | KataGo 子进程生命周期管理、Analysis Engine JSON-lines 协议、异步读写循环、查询去重与取消 | `go-core`、`tokio`、`serde`、`serde_json`、`thiserror`、`tracing` | 禁止引入任何 GUI 依赖；禁止在公共 API 中暴露底层进程 stdin/stdout 句柄 |
-| `katrain-app` | `eframe`/`egui` 窗口布局、棋盘与分析叠加层绘制、分支树面板、胜率/目差折线图、快捷键、TOML 配置与文件对话框 | `go-core`、`katago-client`、`eframe`、`egui_plot`、`rfd`、`toml`、`tracing` 等 | 禁止在 UI 渲染代码中编写围棋规则计算或直接拼接/解析 KataGo JSON |
+| `crates/go-core` | Board state, Go rules (liberties, captures, suicide, simple ko, handicap setup), rule and komi normalization, Arena-indexed SGF tree, iterative SGF lexer/parser, exporter, and position replay | Pure Rust and lightweight core crates (`serde`, `thiserror`) | `tokio`, `egui`, `eframe`, file dialogs, or any I/O or async runtime dependency |
+| `crates/katago-client` | KataGo subprocess lifecycle, Analysis Engine JSON-lines protocol, async read/write loop, typed channel bridge, query debouncing, deduplication, and cancellation | `go-core`, `tokio`, `serde`, `serde_json`, `thiserror`, `tracing` | Any GUI dependency; exposing `tokio` types or raw child `stdin`/`stdout` pipe handles in the public API |
+| `crates/katrain-app` | `eframe`/`egui` desktop shell, responsive layout, board and analysis overlay rendering, variation tree panel, dual winrate/score graph, shortcuts, TOML config (`~/.config/katrain-rs/config.toml`, overridden by `KATRAIN_CONFIG`), font fallback, and native SGF file I/O | `go-core`, `katago-client`, `eframe`, `egui`, `egui_plot`, `rfd`, `serde`, `toml`, `tracing`, `tracing-subscriber` | Computing Go rules or constructing/parsing raw KataGo JSON inside UI code |
 
-### 依赖管理规则
-- 所有公共依赖版本统一声明在根目录 `Cargo.toml` 的 `[workspace.dependencies]` 中，子 crate 通过 `{ workspace = true }` 继承。
-- **禁止**未经明确要求私自升级主版本、替换选定框架或引入新 crate。若确需新增依赖，先说明理由再改动。
+### Key Module Layout
 
----
+- `crates/katago-client/src/`: `lib.rs`, `client.rs`, `error.rs`, `message.rs`, `process.rs`, `protocol.rs`, and private `scheduler.rs`.
+- `crates/katrain-app/src/`: `main.rs`, `app.rs`, `analysis_overlay.rs`, `board_view.rs`, `config.rs`, `engine.rs`, `fonts.rs`, `graph_view.rs`, `layout.rs`, `logging.rs`, `navigation.rs`, `sgf_io.rs`, and `tree_view.rs`.
 
-## 2. Rust 编码与所有权硬约束
+### Dependency Rules
 
-- **SGF 树强制使用 Arena 模式**：所有 `GameNode` 必须集中存储在 `GameTree` 的 `Vec<GameNode>` 中，使用新类型索引 `NodeId(usize)` 表达 `parent: Option<NodeId>` 与 `children: Vec<NodeId>`。
-- **严禁智能指针树与复杂生命周期**：
-  - 禁止使用 `Rc<RefCell<...>>`、`Weak<RefCell<...>>`、`Arc<Mutex<GameNode>>` 表达树节点关系。
-  - 禁止引入自引用结构体或跨模块传播的非必要生命周期参数（`'a`）。
-- **优先可读性，允许合理 `.clone()`**：在非棋盘每帧渲染热路径（如构造 KataGo 查询、切换节点、读取配置、更新 UI 面板文本）中，优先使用 owned data 和 `.clone()`，不要为了微小内存开销复杂化借用关系。
-- **禁止递归遍历棋盘**：计算连通块、气数和提子必须使用**迭代 BFS/DFS**，防止异常大块导致栈溢出。
-- **错误处理**：
-  - 库 crate（`go-core`、`katago-client`）使用 `thiserror` 定义清晰的错误枚举。
-  - 禁止对外部输入（SGF 文件内容、TOML 配置、KataGo stdout/stderr 行、用户点击坐标）使用 `.unwrap()` 或 `.expect()`；测试代码中允许使用。
+- Declare shared dependency versions in root `Cargo.toml` under `[workspace.dependencies]` and inherit them via `{ workspace = true }`.
+- Keep `eframe`, `egui`, and `egui_plot` locked to the same `0.31` minor series.
+- NEVER upgrade major versions, replace chosen frameworks, or add new crates without explicit approval. If a new dependency is strictly needed, explain why before modifying `Cargo.toml`.
 
 ---
 
-## 3. 领域逻辑与数据契约
+## 2. Rust Coding & Ownership Constraints
 
-- **棋盘存储与坐标**：
-  - 使用一维扁平 `Vec` 存储交叉点状态，支持 9×9、13×13、19×19 及矩形棋盘。
-  - SGF 坐标（如 `pd`）与 GTP 坐标（如 `Q16`，注意跳过字母 `I`）互转逻辑统一收口在 `go-core`。
-- **规则与贴目规范化**：
-  - 规则字符串（`chinese`、`japanese`、`tromp-taylor` 等）统一映射为 KataGo 支持的字段。
-  - 缺失或非法 `KM` 默认回退 `6.5`；兼容百分制贴目换算（如 `375` 转为 `7.5`）。
-- **SGF 解析与导出**：
-  - 必须正确处理嵌套括号分支、多值属性（`AB`/`AW`）、转义字符（`\]` 与 `\\`）以及空节点。
-  - 导出后重新解析必须保持树结构与局面一致。
-- **胜率/目差视角一致**：所有传递到 UI 的分析数值必须在字段命名或文档注释中明确视角（统一为黑方视角或当前落子方视角），禁止混用导致正负号反转。
-
----
-
-## 4. `egui` 与 `tokio` 通信规范
-
-- **线程隔离**：`eframe`/`egui` 运行在主线程；`tokio` 异步运行时必须托管在独立后台线程中，禁止在 UI 帧回调（`App::update`）内调用 `block_on`、`std::thread::sleep` 或任何阻塞 I/O。
-- **双向 Channel 契约**：UI 与 `katago-client` 仅通过显式枚举消息通信：
-  - `EngineCommand`：`AnalyzeNode`、`CancelNode`、`CancelAll`、`Shutdown`。
-  - `EngineEvent`：`Ready`、`Update`、`Error`、`Exited`。
-- **事件驱动重绘**：
-  - 后台线程向通道写入 `EngineEvent` 后，必须主动调用 `ctx.request_repaint()` 唤醒 UI。
-  - UI 主线程每帧仅通过 `try_recv()` 循环排空当前待处理事件，并将分析结果按 `NodeId` 写回对应节点；禁止开启无条件的持续轮询重绘。
-- **防串位与取消**：
-  - 每次提交分析请求必须分配全局单调递增的 `request_id`，并记录 `request_id -> NodeId` 映射。
-  - 快速翻谱切换节点时，必须发送 `terminate` / `terminate_all` 或执行防抖（约 80ms）。
-  - 收到响应时，若 `request_id` 已过期或对应节点已失效，必须直接丢弃，严禁把旧局面的胜率写到当前节点。
-- **子进程安全退出**：
-  - 使用 `tokio::process::Command` 启动 KataGo `analysis` 子命令，必须设置 `kill_on_drop(true)`。
-  - 必须使用独立异步任务持续消费 `stderr`（避免管道缓冲区满导致子进程死锁），并在应用退出时发送 `Shutdown` 清理进程。
+- **Arena-indexed SGF tree (mandatory)**: Store all `GameNode` entries inside `GameTree`'s `Vec<GameNode>`, referencing `parent: Option<NodeId>` and `children: Vec<NodeId>` via the newtype index `NodeId(usize)`.
+- **Keep analysis out of `go-core`**: `GameNode` MUST NOT hold engine analysis directly. Store analysis caches in `katrain-app` keyed by `NodeId` (e.g., `HashMap<NodeId, CachedAnalysis>`).
+- **No smart-pointer trees or unnecessary lifetimes**:
+  - NEVER use `Rc<RefCell<...>>`, `Weak<RefCell<...>>`, or `Arc<Mutex<GameNode>>` to model tree links.
+  - Avoid self-referential structs and unnecessary lifetime parameters (`'a`) propagating across modules.
+- **Prefer clarity and `.clone()` off hot paths**: Outside per-frame rendering hot loops (e.g., building KataGo queries, switching nodes, loading config, formatting panel text), prefer owned data and `.clone()` over complex borrowing.
+- **Iterative traversals only**: NEVER use recursion to traverse board groups/liberties/captures, SGF trees (parsing, export, replay, branch layout), or corpus directories. Use explicit stacks or iterative BFS/DFS to avoid stack overflow on large groups or deeply nested variations.
+- **Error handling**:
+  - Define typed errors with `thiserror` in library crates (`CoreError` in `go-core`, `ClientError` in `katago-client`).
+  - NEVER call `.unwrap()` or `.expect()` in non-test code—especially on external inputs (SGF text, TOML config, KataGo `stdout`/`stderr`, CLI arguments, or pointer coordinates). `.unwrap()` and `.expect()` are allowed in tests.
+- **`egui` 0.31 & compiler conventions**:
+  - Explicitly annotate width literals passed to `egui::Stroke::new` with `_f32` (e.g., `Stroke::new(1.0_f32, color)`) to avoid `float_literal_f32_fallback` warnings.
+  - Call `Color32::from_rgba_unmultiplied` only at runtime, never in `const` contexts.
+  - Match `egui` / `egui_plot` 0.31 APIs (`Arc`-wrapped `FontData`, `i8` `Margin`, `u8` `CornerRadius`, explicit `StrokeKind` on `Painter::rect_stroke`, single-argument `Line::new` / `Points::new`).
+  - Give wide and compact layout widgets distinct panel IDs / `id_salt` values to prevent duplicate widget ID collisions.
 
 ---
 
-## 5. 任务边界与防死循环纪律
+## 3. Domain Logic & Data Contracts
 
-- **单次聚焦一个任务**：仅修改当前任务涉及的文件与 crate，禁止顺手大面积重构无关模块或调整无关文件格式。
-- **MVP 范围冻结**：除非当前任务明确要求，否则不要提前实现降智/风格陪练 Bot、恶手教学自动撤回、音效、多语言 i18n、领地热力图半透明着色或全谱后台批量队列。
-- **3 轮熔断机制**：如果同一处 Rust 借用检查、trait 约束或异步类型报错连续修复 3 次仍未收敛，**立刻停止盲目试错**，说明冲突根因与最小报错片段，请求重新调整接口设计。
+- **Board & coordinates**: Store intersections in a flat 1D `Vec` supporting 9×9, 13×13, 19×19, and rectangular boards. Keep SGF (`pd`) <-> GTP (`Q16`, skipping `I`) conversions centralized in `go-core`.
+- **Rules & komi normalization (`go-core::rules::normalize_komi_for_rules`)**:
+  - Map rule identifiers (`chinese`, `japanese`, `tromp-taylor`, etc.) to KataGo-compatible strings.
+  - Default missing or invalid `KM` values to `6.5`.
+  - Normalize hundredths-encoded komi by rules—do NOT reintroduce an `AP`-tag allowlist. Parse `RU` before `KM` in root game info so results are independent of property order:
+    - For `|km| >= 100` divisible by `25`: convert non-multiples of `50` as hundredths of a stone (`(km / 100.0) * 2.0`, e.g., `375 -> 7.5`).
+    - For multiples of `50`: convert as hundredths of a stone under `Rules::Chinese`, and as hundredths of a point (`km / 100.0`, e.g., `650 -> 6.5`) under other rules.
+- **SGF parsing, export & resilience**:
+  - Preserve support for nested parenthesis branches, multi-value properties (`AB`/`AW`), escape sequences (`\]`, `\\`), and empty nodes. Export followed by re-parse MUST preserve tree structure and board positions.
+  - Keep navigation and variation-tree selection decoupled from `position.is_some()` (`position: Option<Position>` plus `position_error`) so users can always move away from malformed variation nodes safely.
+- **Evaluation perspective**:
+  - `AnalysisQuery` explicitly sets `overrideSettings.reportAnalysisWinratesAs = "BLACK"`. All winrate and score-lead values emitted by `katago-client` and cached in `katrain-app` MUST stay in **Black's perspective**.
+  - UI views convert values to the user's selected Black/White viewing perspective (synchronized across the info card, winrate bar, graph, tree tooltips, and hover PV summary). Move-loss deltas MUST remain relative to the side to move's best candidate.
+- **Serialization contracts**:
+  - Dispatch inbound KataGo JSON lines explicitly by key (`error`, `warning`, `action`, `noResults == true`) rather than `#[serde(untagged)]`. Do NOT attach `deny_unknown_fields` to inbound protocol structs so extra fields from newer KataGo releases are ignored safely.
+  - Keep `deny_unknown_fields` on `AppConfig` so misspelled TOML keys produce errors instead of being silently ignored.
 
 ---
 
-## 6. 改动后必须执行的验证门禁
+## 4. `egui` & `tokio` Concurrency Rules
 
-每次完成代码修改后，在汇报结果前**必须**按改动范围执行以下检查，并如实贴出通过/失败摘要：
+- **Thread isolation**: `eframe`/`egui` runs on the main thread; `katago-client` encapsulates a single-threaded (`current_thread`) `tokio` runtime on a dedicated background thread. NEVER call `block_on`, `std::thread::sleep`, or blocking I/O inside `App::update`.
+- **Typed channel contract**: Communicate between the UI and engine strictly through explicit enums in `katago-client::message`:
+  - `EngineCommand`: typed analyze, cancel, cancel-all, and shutdown requests.
+  - `EngineEvent`: typed lifecycle and result events (e.g., `Ready`, `Update`, `Error`, `Exited`).
+- **Event-driven repainting (zero idle polling)**:
+  - Pass `egui::Context::request_repaint` via `EngineClient::spawn_with_notifier` so background events wake the UI.
+  - Drain pending events inside `App::update` solely via a non-blocking `try_recv()` loop. NEVER enable unconditional continuous repainting; the app MUST remain at zero polling while idle.
+- **Debouncing, cancellation & anti-staleness**:
+  - `katago-client`'s `QueryScheduler` enforces monotonic `RequestId` values, an 80 ms debounce window (`DEFAULT_DEBOUNCE_WINDOW`, without resetting the deadline for identical pending queries), pending/in-flight deduplication, preemption of prior searches on node switch (`cancel_previous_on_analyze`), `node_revision` high-water marks (cleared on `cancel_all`), streaming visits-regression filtering, and debug-only logging for late errors on canceled requests.
+  - `katrain-app`'s `EngineController` packs the high 24 bits of `tree_generation` and the low 40 bits of `GameNode::revision` into `wire_revision` to discard delayed responses arriving after switching boards or loading a new SGF.
+  - Stale or superseded responses MUST be dropped—never written to the wrong node or tree.
+- **Subprocess lifecycle**:
+  - Spawn KataGo `analysis` via `tokio::process::Command` with `kill_on_drop(true)`.
+  - Continuously consume `stderr` in a dedicated async task to prevent pipe-buffer deadlocks.
+  - Pausing analysis cancels active searches (`CancelAll`) while keeping the engine process warm. User-triggered stop shuts down the engine asynchronously off the main thread; window close performs final cleanup in `on_exit`.
 
-1. **格式检查**：
+---
+
+## 5. Language Conventions
+
+- **Chat responses**: Reply in the same language as the user's prompt.
+- **Git commits & PR titles**: Use English in Conventional Commits form `<type>(<crate>): <summary>` (subject line `<= 72` characters).
+- **Code, logs & library errors**: Use English across all crates for identifiers, comments, docstrings, `tracing` logs, `CoreError`, `ClientError`, and `EngineEvent::Error` strings emitted by `katago-client` (do not add new Chinese text in these layers).
+- **Agent docs (`AGENTS.md`)**: Use English.
+- **UI strings & app-level notices** (`katrain-app`): Keep Simplified Chinese to match the existing UI until i18n is explicitly introduced (underlying English errors from `go-core` / `katago-client` may be displayed verbatim in status bars or tooltips).
+
+---
+
+## 6. Change Scope & Anti-Loop Discipline
+
+- **Single-purpose changes**: The core 24-item MVP is complete. Restrict each task or PR to one cohesive goal touching only the relevant files and crates. Do NOT bundle unrelated refactors, drive-by reformatting, or speculative abstractions.
+- **No unrequested post-MVP features**: Do not add AI bot personas, teaching auto-undo, sound effects, i18n, territory heatmaps, or background full-game batch analysis queues unless explicitly requested.
+- **Font safety**: Preserve system CJK fallback loading (`KATRAIN_FONT_PATH`) and system bold candidate-label font loading (`KATRAIN_BOLD_FONT_PATH`, registered as the `bold-ui` family) with faux-bold / `Proportional` fallback so missing system fonts never trigger unregistered-family panics.
+- **3-attempt circuit breaker**: If the same Rust borrow-checker, trait-bound, or async type error fails to converge after 3 consecutive fix attempts, STOP guessing. Report the root cause with the minimal compiler output and propose revisiting the interface design.
+
+---
+
+## 7. Mandatory Verification Gates
+
+Before reporting completion, run the checks matching your change scope and share an accurate pass/fail summary (explicitly listing any skipped checks):
+
+1. **Formatting**:
+
    ```bash
    cargo fmt --all -- --check
    ```
-2. **编译检查**：
+
+2. **Compilation**:
+
    ```bash
    cargo check --workspace
    ```
-3. **单元测试（必跑）**：
-   - 仅改动单个 crate 时，至少运行对应包测试：
+
+3. **Tests (required)**:
+   - Single-crate change (minimum):
+
      ```bash
      cargo test -p go-core
-     # 或
+     # or
      cargo test -p katago-client
+     # or
+     cargo test -p katrain-app
      ```
-   - 涉及跨 crate 接口改动或阶段收尾时，必须运行全工作区测试：
+
+   - Cross-crate interface change or milestone wrap-up:
+
      ```bash
      cargo test --workspace
      ```
-4. **静态检查（建议每次提交前执行）**：
+
+4. **Linting (run before committing)**:
+
    ```bash
    cargo clippy --workspace --all-targets
    ```
 
-### 例外说明
-- 需要真实本地 KataGo 二进制和权重文件的集成测试应标记 `#[ignore]`，并在测试注释中写明运行所需的环境变量与命令。
-- 禁止在测试未通过、被静默删除断言或跳过编译的情况下宣称任务完成。
+### Ignored Integration & Corpus Tests
+
+Mark tests requiring external SGF corpora or a local KataGo binary/model with `#[ignore]`, and document required environment variables in comments. Existing suites:
+
+```bash
+# Real SGF corpus regression (optional: KATRAIN_SGF_STRICT_VARIATIONS=1)
+KATRAIN_SGF_CORPUS_DIR=/path/to/sgf-corpus \
+cargo test -p go-core --test sgf_regression -- --ignored --nocapture
+
+# Live KataGo engine smoke tests (client_smoke / process_smoke)
+KATAGO_BIN=/path/to/katago \
+KATAGO_MODEL=/path/to/model.bin.gz \
+KATAGO_CONFIG=/path/to/analysis.cfg \
+cargo test -p katago-client --test client_smoke -- --ignored --nocapture
+```
+
+NEVER claim a task is complete while checks fail, assertions were silently removed or weakened, or compilation was skipped.
