@@ -242,6 +242,11 @@ impl EngineClient {
         self.send(EngineCommand::AnalyzeNode(request))
     }
 
+    /// Submits a background batch analysis request without debounce or global preemption.
+    pub fn analyze_batch(&self, request: AnalyzeRequest) -> Result<(), ClientError> {
+        self.send(EngineCommand::AnalyzeBatch(request))
+    }
+
     /// Convenience wrapper for cancelling all queued and in-flight queries for a node.
     pub fn cancel_node(&self, node_id: NodeId) -> Result<(), ClientError> {
         self.send(EngineCommand::CancelNode(node_id))
@@ -426,6 +431,7 @@ async fn run_session(
                             scheduler.on_cancel_node(node_id)
                         }
                         Some(EngineCommand::CancelAll) => scheduler.on_cancel_all(),
+                        Some(EngineCommand::AnalyzeBatch(req)) => scheduler.on_analyze_batch(req),
                     };
                     if !dispatch_actions(actions, &writer_tx, &emitter) {
                         fatal_prefix = Some(

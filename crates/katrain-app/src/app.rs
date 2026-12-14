@@ -234,14 +234,30 @@ impl KatrainApp {
                         }
 
                         ui.add_space(6.0_f32);
-                        let (label, color) = engine_status_badge(
-                            self.engine.status(),
-                            self.engine.is_auto_analyze(),
-                            lang,
-                        );
-                        let badge = ui.colored_label(color, label);
+                        let status = self.engine.status();
+                        let auto_analyze = self.engine.is_auto_analyze();
+                        let pending_batch = self.engine.pending_batch_count();
+                        let (base, color) = engine_status_badge(status, auto_analyze, lang);
+                        let show_pending = pending_batch > 0
+                            && auto_analyze
+                            && matches!(
+                                status,
+                                EngineStatus::Starting
+                                    | EngineStatus::Ready
+                                    | EngineStatus::Analyzing { .. }
+                            );
+                        let badge = if show_pending {
+                            ui.colored_label(
+                                color,
+                                lang.engine_status_with_pending(base, pending_batch),
+                            )
+                        } else {
+                            ui.colored_label(color, base)
+                        };
                         if let Some(err) = self.engine.last_error() {
                             badge.on_hover_text(err);
+                        } else if show_pending {
+                            badge.on_hover_text(lang.batch_analysis_pending_tooltip(pending_batch));
                         }
 
                         ui.add_space(6.0_f32);
@@ -740,13 +756,7 @@ impl KatrainApp {
         if !navigation::apply_nav_action(&mut self.tree, action) {
             return false;
         }
-        self.file_notice = None;
-        let (position, position_error) = replay_current(&self.tree);
-        self.position = position;
-        self.position_error = position_error;
-        // Clear the notice when leaving a pass node and restore it when returning, avoiding confusion when no move marker is shown.
-        self.move_notice = current_pass_notice(&self.tree, self.language);
-        ctx.request_repaint();
+        self.sync_after_cursor_change(ctx);
         true
     }
 
@@ -754,9 +764,14 @@ impl KatrainApp {
         if self.tree.current() == node_id || !self.tree.set_current(node_id) {
             return;
         }
+        self.sync_after_cursor_change(ctx);
+    }
+
+    fn sync_after_cursor_change(&mut self, ctx: &egui::Context) {
         let (position, position_error) = replay_current(&self.tree);
         self.position = position;
         self.position_error = position_error;
+        // Clear the notice when leaving a pass node and restore it when returning, avoiding confusion when no move marker is shown.
         self.move_notice = current_pass_notice(&self.tree, self.language);
         self.pv_notice = None;
         self.file_notice = None;
@@ -873,6 +888,12 @@ impl KatrainApp {
                     "Loaded SGF game"
                 );
                 self.install_tree(loaded.tree, Some(path), Some(FileNotice::ok(text)), ctx);
+                self.engine.start_mainline_analysis(
+                    &self.config,
+                    &self.tree,
+                    self.position.as_ref(),
+                    ctx,
+                );
             }
             Err(err) => {
                 tracing::warn!(path = %path.display(), "{err}");
@@ -1083,6 +1104,7 @@ impl eframe::App for KatrainApp {
             &self.tree,
             self.position.as_ref(),
             self.config.default_visits,
+            self.config.batch_visits,
         );
         self.handle_dropped_files(ctx);
         self.handle_file_shortcuts(ctx);

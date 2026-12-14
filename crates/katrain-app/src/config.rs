@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 const DEFAULT_VISITS: u32 = 500;
 const MAX_TEMP_ATTEMPTS: usize = 64;
+/// Default visit budget for background mainline batch scans (comparable to KaTrain's `fast_visits`).
+pub const DEFAULT_BATCH_VISITS: u32 = 80;
 
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -25,6 +27,7 @@ language = "auto"
 
 # Default max visits per analysis query (must be greater than 0)
 default_visits = 500
+batch_visits = 80
 
 # Optional extra CLI arguments forwarded to `katago analysis`
 extra_args = []
@@ -32,6 +35,10 @@ extra_args = []
 
 const fn default_visits() -> u32 {
     DEFAULT_VISITS
+}
+
+const fn default_batch_visits() -> u32 {
+    DEFAULT_BATCH_VISITS
 }
 
 const fn language_setting_code(setting: LanguageSetting) -> &'static str {
@@ -57,6 +64,8 @@ pub struct AppConfig {
     pub default_visits: u32,
     #[serde(default)]
     pub extra_args: Vec<String>,
+    #[serde(default = "default_batch_visits")]
+    pub batch_visits: u32,
 }
 
 impl Default for AppConfig {
@@ -68,6 +77,7 @@ impl Default for AppConfig {
             language: LanguageSetting::default(),
             default_visits: DEFAULT_VISITS,
             extra_args: Vec::new(),
+            batch_visits: DEFAULT_BATCH_VISITS,
         }
     }
 }
@@ -290,7 +300,7 @@ impl AppConfig {
             path: path.to_path_buf(),
             source,
         })?;
-        if config.default_visits == 0 {
+        if config.default_visits == 0 || config.batch_visits == 0 {
             return Err(ConfigError::InvalidVisits {
                 path: path.to_path_buf(),
             });
@@ -617,6 +627,7 @@ mod tests {
         assert!(cfg.has_engine_paths());
         assert_eq!(cfg.language, LanguageSetting::Auto);
         assert_eq!(cfg.default_visits, DEFAULT_VISITS);
+        assert_eq!(cfg.batch_visits, DEFAULT_BATCH_VISITS);
         assert!(cfg.extra_args.is_empty());
     }
 
@@ -628,11 +639,13 @@ mod tests {
             config_path = "/models/analysis.cfg"
             language = "ja"
             default_visits = 200
+            batch_visits = 60
             extra_args = ["-override-config", "numAnalysisThreads=2"]
         "#;
         let cfg = AppConfig::parse(raw, Path::new("config.toml")).unwrap();
         assert_eq!(cfg.language, LanguageSetting::Ja);
         assert_eq!(cfg.default_visits, 200);
+        assert_eq!(cfg.batch_visits, 60);
         assert_eq!(
             cfg.extra_args,
             vec!["-override-config", "numAnalysisThreads=2"]
@@ -646,6 +659,18 @@ mod tests {
             model_path = ""
             config_path = ""
             default_visits = 0
+        "#;
+        let err = AppConfig::parse(raw, Path::new("config.toml")).unwrap_err();
+        assert!(matches!(err, ConfigError::InvalidVisits { .. }));
+    }
+
+    #[test]
+    fn rejects_zero_batch_visits() {
+        let raw = r#"
+            katago_path = ""
+            model_path = ""
+            config_path = ""
+            batch_visits = 0
         "#;
         let err = AppConfig::parse(raw, Path::new("config.toml")).unwrap_err();
         assert!(matches!(err, ConfigError::InvalidVisits { .. }));

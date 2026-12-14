@@ -110,6 +110,8 @@ pub struct AnalysisQuery {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_visits: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub priority: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub include_ownership: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub report_during_search_every: Option<f64>,
@@ -151,6 +153,7 @@ impl AnalysisQuery {
             board_y_size: req.board_y,
             analyze_turns: None,
             max_visits: req.max_visits,
+            priority: None,
             include_ownership: req.include_ownership.then_some(true),
             report_during_search_every: None,
             override_settings: Some(OverrideSettings::black_perspective()),
@@ -175,6 +178,12 @@ impl AnalysisQuery {
         validate_positive_seconds("max_time", seconds)?;
         self.override_settings.get_or_insert_default().max_time = Some(seconds);
         Ok(self)
+    }
+
+    /// Sets the KataGo scheduling priority (higher values are picked up first by free analysis threads).
+    pub fn with_priority(mut self, priority: i32) -> Self {
+        self.priority = Some(priority);
+        self
     }
 
     /// Serialize as a single-line JSON string without a trailing newline.
@@ -596,6 +605,7 @@ mod tests {
             "maxVisits",
             "includeOwnership",
             "reportDuringSearchEvery",
+            "priority",
         ] {
             assert!(value.get(omitted).is_none(), "unexpected field {omitted}");
         }
@@ -624,7 +634,8 @@ mod tests {
             .with_report_during_search_every(0.25)
             .unwrap()
             .with_max_time(5.0)
-            .unwrap();
+            .unwrap()
+            .with_priority(-10);
 
         let line = query.to_json_line().unwrap();
         assert!(!line.contains('\n'));
@@ -640,6 +651,7 @@ mod tests {
         assert_eq!(value["maxVisits"], json!(400));
         assert_eq!(value["includeOwnership"], json!(true));
         assert_eq!(value["reportDuringSearchEvery"], json!(0.25));
+        assert_eq!(value["priority"], json!(-10));
         assert_eq!(
             value["overrideSettings"],
             json!({ "reportAnalysisWinratesAs": "BLACK", "maxTime": 5.0 })

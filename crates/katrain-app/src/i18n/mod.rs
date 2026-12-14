@@ -857,6 +857,29 @@ impl Language {
             (Self::Ko, _) => format!("노드 {node_count} · 분기 {branch_count}"),
         }
     }
+
+    /// Append the compact remaining mainline queue count to an engine status badge.
+    pub(crate) fn engine_status_with_pending(self, base: &str, remaining: usize) -> String {
+        match self {
+            Self::En => format!("{base} ({remaining} left)"),
+            Self::ZhCn => format!("{base}（剩 {remaining}）"),
+            Self::Ja => format!("{base}（残{remaining}）"),
+            Self::Ko => format!("{base} ({remaining} 남음)"),
+        }
+    }
+
+    /// Hover tooltip describing the remaining nodes in the background mainline analysis queue.
+    pub(crate) fn batch_analysis_pending_tooltip(self, remaining: usize) -> String {
+        match self {
+            Self::En if remaining == 1 => {
+                "Background mainline analysis: 1 node remaining".to_owned()
+            }
+            Self::En => format!("Background mainline analysis: {remaining} nodes remaining"),
+            Self::ZhCn => format!("后台主线分析：剩余 {remaining} 个节点"),
+            Self::Ja => format!("バックグラウンド本譜解析: 残り{remaining}ノード"),
+            Self::Ko => format!("주 수순 백그라운드 분석: {remaining}개 노드 남음"),
+        }
+    }
 }
 
 /// Persisted language preference in `config.toml` (`"auto"` resolves from environment locale).
@@ -1198,5 +1221,29 @@ mod tests {
             Language::En.sgf_opened_notice("demo.sgf", 2, 1),
             "Opened demo.sgf (2 games; loaded game 1 · 1 node)"
         );
+    }
+
+    #[test]
+    fn batch_progress_labels_cover_all_languages_and_plural() {
+        assert_eq!(
+            Language::En.engine_status_with_pending("Engine: analyzing…", 12),
+            "Engine: analyzing… (12 left)"
+        );
+        assert_eq!(
+            Language::ZhCn.engine_status_with_pending("引擎：分析中…", 12),
+            "引擎：分析中…（剩 12）"
+        );
+        assert_eq!(
+            Language::En.batch_analysis_pending_tooltip(1),
+            "Background mainline analysis: 1 node remaining"
+        );
+        assert_eq!(
+            Language::En.batch_analysis_pending_tooltip(3),
+            "Background mainline analysis: 3 nodes remaining"
+        );
+        for lang in Language::ALL {
+            assert!(lang.engine_status_with_pending("Base", 5).contains('5'));
+            assert!(lang.batch_analysis_pending_tooltip(5).contains('5'));
+        }
     }
 }

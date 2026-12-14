@@ -10,6 +10,18 @@ use std::time::{Duration, Instant};
 /// Default debounce window for merging consecutive `AnalyzeNode` requests during rapid navigation.
 pub const DEFAULT_DEBOUNCE_WINDOW: Duration = Duration::from_millis(80);
 
+/// KataGo scheduling priority for interactive focus queries (`AnalyzeNode`).
+const FOCUS_QUERY_PRIORITY: i32 = 0;
+
+/// KataGo scheduling priority for background mainline batch queries (`AnalyzeBatch`).
+const BATCH_QUERY_PRIORITY: i32 = -10;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum QueryKind {
+    Focus,
+    Batch,
+}
+
 const STARTUP_CONTROL_ID: &str = "ctrl-startup";
 
 /// Scheduler state-machine policy (created from `EngineClientConfig`).
@@ -38,6 +50,7 @@ struct InFlightEntry {
     node_revision: u64,
     request: AnalyzeRequest,
     last_emitted_visits: Option<u32>,
+    is_batch: bool,
 }
 
 /// Synchronous state machine for scheduling KataGo queries.
@@ -86,7 +99,8 @@ impl QueryScheduler {
         self.pending.iter().map(|entry| entry.deadline).min()
     }
 
-    /// Accept an analysis request: validate its revision, deduplicate it, validate parameters, cancel as needed, and debounce or dispatch immediately.
+    /// Handles a focus analysis request: validates revision, deduplicates,
+    /// pre-validates serialization, cancels superseded queries, and debounces or dispatches.
     pub(crate) fn on_analyze(&mut self, req: AnalyzeRequest, now: Instant) -> Vec<SchedulerAction> {
         let mut actions = Vec::new();
 
@@ -94,7 +108,7 @@ impl QueryScheduler {
             tracing::debug!(
                 node_id = req.node_id.0,
                 node_revision = req.node_revision,
-                "Ignoring stale analysis request below the current watermark"
+                "ignoring stale analysis request below node watermark"
             );
             return actions;
         }
@@ -103,14 +117,13 @@ impl QueryScheduler {
             tracing::debug!(
                 node_id = req.node_id.0,
                 node_revision = req.node_revision,
-                "Skipping duplicate request matching a pending or in-flight position"
+                "skipping duplicate pending or in-flight analysis request"
             );
             return actions;
         }
 
-        // Validate protocol conversion first so an invalid request cannot cancel an active search or advance the node watermark.
         let provisional_id = RequestId(self.next_request_id);
-        let line = match self.build_query_line(provisional_id, &req) {
+        let line = match self.build_query_line(provisional_id, &req, QueryKind::Focus) {
             Ok(line) => line,
             Err(err) => {
                 actions.push(SchedulerAction::Emit(EngineEvent::Error(err.to_string())));
@@ -121,7 +134,7 @@ impl QueryScheduler {
         self.record_revision(req.node_id, req.node_revision);
 
         if self.config.cancel_previous_on_analyze {
-            self.cancel_all_in_flight(&mut actions);
+            self.cancel_focus_and_node_in_flight(req.node_id, &mut actions);
             self.pending.clear();
         } else {
             self.cancel_node_in_flight(req.node_id, &mut actions);
@@ -130,7 +143,8 @@ impl QueryScheduler {
         }
 
         if self.config.debounce_window.is_zero() {
-            self.commit_dispatch(provisional_id, req, line, &mut actions);
+            // Must pass `is_batch = false` so `active_request` tracks the focus query.
+            self.commit_dispatch(provisional_id, req, line, false, &mut actions);
         } else {
             self.pending.push(PendingEntry {
                 request: req,
@@ -170,8 +184,10 @@ impl QueryScheduler {
                 continue;
             }
             let request_id = RequestId(self.next_request_id);
-            match self.build_query_line(request_id, &entry.request) {
-                Ok(line) => self.commit_dispatch(request_id, entry.request, line, &mut actions),
+            match self.build_query_line(request_id, &entry.request, QueryKind::Focus) {
+                Ok(line) => {
+                    self.commit_dispatch(request_id, entry.request, line, false, &mut actions)
+                }
                 Err(err) => {
                     actions.push(SchedulerAction::Emit(EngineEvent::Error(err.to_string())));
                 }
@@ -244,24 +260,29 @@ impl QueryScheduler {
                     tracing::debug!(id = %resp.id, "Ignoring analysis response with a non-request ID format");
                     return actions;
                 };
-                if self.config.cancel_previous_on_analyze && self.active_request != Some(req_id) {
-                    self.remove_in_flight(req_id);
-                    tracing::debug!(id = %resp.id, "Ignoring analysis response for a request that is not currently focused");
-                    return actions;
-                }
-                let Some((meta, node_id, node_revision, last_visits)) =
+                let Some((meta, node_id, node_revision, last_visits, is_batch)) =
                     self.in_flight.get(&req_id).map(|entry| {
                         (
                             entry.meta,
                             entry.node_id,
                             entry.node_revision,
                             entry.last_emitted_visits,
+                            entry.is_batch,
                         )
                     })
                 else {
-                    tracing::debug!(id = %resp.id, "Ignoring unknown or cancelled analysis response");
+                    tracing::debug!(id = %resp.id, "ignoring analysis response for unknown or canceled request");
                     return actions;
                 };
+                if !is_batch
+                    && self.config.cancel_previous_on_analyze
+                    && self.active_request != Some(req_id)
+                {
+                    self.remove_in_flight(req_id);
+                    tracing::debug!(id = %resp.id, "ignoring analysis response for non-active focus request");
+                    return actions;
+                }
+                // Keep the existing revision check, `remove_in_flight`, and `into_update` logic unchanged.
                 if self.is_stale_revision(node_id, node_revision) {
                     self.remove_in_flight(req_id);
                     tracing::debug!(
@@ -344,6 +365,46 @@ impl QueryScheduler {
         actions
     }
 
+    /// Accepts a background batch query with zero debounce, no streaming reports,
+    /// and per-node replacement only (preserving other in-flight queries).
+    pub(crate) fn on_analyze_batch(&mut self, req: AnalyzeRequest) -> Vec<SchedulerAction> {
+        let mut actions = Vec::new();
+
+        if self.is_stale_revision(req.node_id, req.node_revision) {
+            tracing::debug!(
+                node_id = req.node_id.0,
+                node_revision = req.node_revision,
+                "ignoring stale batch analysis request below node watermark"
+            );
+            return actions;
+        }
+
+        if self.is_duplicate_for_node(&req) {
+            tracing::debug!(
+                node_id = req.node_id.0,
+                node_revision = req.node_revision,
+                "skipping duplicate batch analysis request"
+            );
+            return actions;
+        }
+
+        let provisional_id = RequestId(self.next_request_id);
+        let line = match self.build_query_line(provisional_id, &req, QueryKind::Batch) {
+            Ok(line) => line,
+            Err(err) => {
+                actions.push(SchedulerAction::Emit(EngineEvent::Error(err.to_string())));
+                return actions;
+            }
+        };
+
+        self.record_revision(req.node_id, req.node_revision);
+        self.cancel_node_in_flight(req.node_id, &mut actions);
+        self.pending
+            .retain(|entry| entry.request.node_id != req.node_id);
+        self.commit_dispatch(provisional_id, req, line, true, &mut actions);
+        actions
+    }
+
     fn alloc_control_id(&mut self) -> String {
         let id = self.next_control_id;
         self.next_control_id = self.next_control_id.wrapping_add(1).max(1);
@@ -368,11 +429,18 @@ impl QueryScheduler {
             if let Some(pending) = self.pending.first() {
                 same_request_signature(&pending.request, req)
             } else {
+                // Ignore in-flight batch entries so clicking one still preempts sibling batch work.
                 self.in_flight
                     .values()
-                    .any(|entry| same_request_signature(&entry.request, req))
+                    .any(|entry| !entry.is_batch && same_request_signature(&entry.request, req))
             }
-        } else if let Some(pending) = self
+        } else {
+            self.is_duplicate_for_node(req)
+        }
+    }
+
+    fn is_duplicate_for_node(&self, req: &AnalyzeRequest) -> bool {
+        if let Some(pending) = self
             .pending
             .iter()
             .find(|entry| entry.request.node_id == req.node_id)
@@ -389,12 +457,36 @@ impl QueryScheduler {
         &self,
         request_id: RequestId,
         req: &AnalyzeRequest,
+        kind: QueryKind,
     ) -> Result<String, ClientError> {
-        let mut query = AnalysisQuery::from_request(request_id, req)?;
-        if let Some(seconds) = self.config.report_during_search_every {
+        let priority = match kind {
+            QueryKind::Focus => FOCUS_QUERY_PRIORITY,
+            QueryKind::Batch => BATCH_QUERY_PRIORITY,
+        };
+        let mut query = AnalysisQuery::from_request(request_id, req)?.with_priority(priority);
+        if kind == QueryKind::Focus
+            && let Some(seconds) = self.config.report_during_search_every
+        {
             query = query.with_report_during_search_every(seconds)?;
         }
         query.to_json_line()
+    }
+
+    /// Terminates superseded focus queries and any in-flight batch query for `node_id`,
+    /// preserving sibling batch searches so KataGo schedules the focus query via priority.
+    fn cancel_focus_and_node_in_flight(
+        &mut self,
+        node_id: NodeId,
+        actions: &mut Vec<SchedulerAction>,
+    ) {
+        let targets: Vec<RequestId> = self
+            .in_flight
+            .iter()
+            .filter_map(|(&req_id, entry)| {
+                (!entry.is_batch || entry.node_id == node_id).then_some(req_id)
+            })
+            .collect();
+        self.cancel_request_ids(targets, actions);
     }
 
     fn commit_dispatch(
@@ -402,6 +494,7 @@ impl QueryScheduler {
         request_id: RequestId,
         request: AnalyzeRequest,
         line: String,
+        is_batch: bool,
         actions: &mut Vec<SchedulerAction>,
     ) {
         self.next_request_id = self.next_request_id.wrapping_add(1).max(1);
@@ -416,17 +509,13 @@ impl QueryScheduler {
                 node_revision,
                 request,
                 last_emitted_visits: None,
+                is_batch,
             },
         );
-        if self.config.cancel_previous_on_analyze {
+        if !is_batch && self.config.cancel_previous_on_analyze {
             self.active_request = Some(request_id);
         }
         actions.push(SchedulerAction::SendLine(line));
-    }
-
-    fn cancel_all_in_flight(&mut self, actions: &mut Vec<SchedulerAction>) {
-        let targets: Vec<RequestId> = self.in_flight.keys().copied().collect();
-        self.cancel_request_ids(targets, actions);
     }
 
     fn cancel_node_in_flight(&mut self, node_id: NodeId, actions: &mut Vec<SchedulerAction>) {
@@ -505,6 +594,57 @@ fn format_wire_error(err: &ErrorResponse) -> String {
 mod tests {
     use super::*;
     use go_core::Rules;
+
+    #[test]
+    fn focus_request_uses_higher_priority_and_preserves_sibling_batch_queries() {
+        let mut sched = QueryScheduler::new(SchedulerConfig {
+            report_during_search_every: Some(0.25),
+            debounce_window: DEFAULT_DEBOUNCE_WINDOW,
+            cancel_previous_on_analyze: true,
+        });
+        let t0 = Instant::now();
+
+        let b1 = sent_lines(sched.on_analyze_batch(req(10, 1, 80)));
+        assert_eq!(b1.len(), 1);
+        assert!(b1[0].contains(r#""id":"1""#));
+        assert!(b1[0].contains(r#""priority":-10"#));
+        assert!(!b1[0].contains("reportDuringSearchEvery"));
+
+        let b2 = sent_lines(sched.on_analyze_batch(req(20, 1, 80)));
+        assert_eq!(b2.len(), 1);
+        assert!(b2[0].contains(r#""id":"2""#));
+        assert!(b2[0].contains(r#""priority":-10"#));
+
+        // Focusing node 10 cancels only its matching batch query (id=1), keeping sibling id=2 alive.
+        let cancel_lines = sent_lines(sched.on_analyze(req(10, 1, 500), t0));
+        assert_eq!(cancel_lines.len(), 1);
+        assert!(cancel_lines[0].contains(r#""action":"terminate""#));
+        assert!(cancel_lines[0].contains(r#""terminateId":"1""#));
+
+        let focus_lines = sent_lines(sched.flush_due(t0 + DEFAULT_DEBOUNCE_WINDOW));
+        assert_eq!(focus_lines.len(), 1);
+        assert!(focus_lines[0].contains(r#""id":"3""#));
+        assert!(focus_lines[0].contains(r#""maxVisits":500"#));
+        assert!(focus_lines[0].contains(r#""priority":0"#));
+        assert!(focus_lines[0].contains(r#""reportDuringSearchEvery":0.25"#));
+
+        // Switching focus to node 30 cancels focus query id=3 while still preserving batch id=2.
+        let switch_lines =
+            sent_lines(sched.on_analyze(req(30, 1, 500), t0 + Duration::from_millis(90)));
+        assert_eq!(switch_lines.len(), 1);
+        assert!(switch_lines[0].contains(r#""terminateId":"3""#));
+
+        let batch_events = emitted_events(sched.on_stdout_line(&analysis_line(2, false, 80)));
+        assert!(matches!(
+            batch_events.as_slice(),
+            [EngineEvent::Update(u)] if u.request_id == RequestId(2) && u.node_id == NodeId(20)
+        ));
+        assert!(
+            sched
+                .on_stdout_line(&analysis_line(1, false, 80))
+                .is_empty()
+        );
+    }
 
     fn default_scheduler() -> QueryScheduler {
         QueryScheduler::new(SchedulerConfig {

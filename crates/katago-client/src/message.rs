@@ -25,6 +25,8 @@ pub struct AnalyzeRequest {
 #[derive(Debug, Clone, PartialEq)]
 pub enum EngineCommand {
     AnalyzeNode(AnalyzeRequest),
+    /// Enqueues a background batch analysis request immediately without debounce or global preemption.
+    AnalyzeBatch(AnalyzeRequest),
     CancelNode(NodeId),
     CancelAll,
     Shutdown,
