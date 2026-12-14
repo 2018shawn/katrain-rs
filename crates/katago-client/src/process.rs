@@ -134,6 +134,9 @@ impl KataGoProcess {
         let mut command = Command::new(&config.katago_path);
         command.args(config.build_args());
 
+        #[cfg(target_os = "linux")]
+        configure_appimage_env(&mut command, &config.katago_path);
+
         tracing::info!(
             program = %config.katago_path.display(),
             model = %config.model_path.display(),
@@ -493,6 +496,85 @@ fn log_stderr_line(line: &str) {
     }
 }
 
+#[cfg(target_os = "linux")]
+const APPIMAGE_EXTRACT_AND_RUN_ENV: &str = "APPIMAGE_EXTRACT_AND_RUN";
+
+#[cfg(target_os = "linux")]
+fn configure_appimage_env(command: &mut Command, program: &Path) {
+    if std::env::var_os(APPIMAGE_EXTRACT_AND_RUN_ENV).is_some() {
+        return;
+    }
+    if !process_has_no_new_privs() || !is_appimage_executable(program) {
+        return;
+    }
+    tracing::info!(
+        program = %program.display(),
+        "Detected NoNewPrivs=1 with an AppImage binary; setting APPIMAGE_EXTRACT_AND_RUN=1 for child process"
+    );
+    command.env(APPIMAGE_EXTRACT_AND_RUN_ENV, "1");
+}
+
+#[cfg(target_os = "linux")]
+fn process_has_no_new_privs() -> bool {
+    std::fs::read_to_string("/proc/self/status")
+        .map(|status| status_has_no_new_privs(&status))
+        .unwrap_or(false)
+}
+
+#[cfg(target_os = "linux")]
+fn status_has_no_new_privs(status: &str) -> bool {
+    status.lines().any(|line| {
+        line.strip_prefix("NoNewPrivs:")
+            .is_some_and(|value| value.trim() == "1")
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn is_appimage_executable(program: &Path) -> bool {
+    let resolved = resolve_executable_path(program);
+    let target = resolved.as_deref().unwrap_or(program);
+    has_appimage_magic_file(target) || has_appimage_extension(target)
+}
+
+#[cfg(target_os = "linux")]
+fn resolve_executable_path(program: &Path) -> Option<PathBuf> {
+    let mut components = program.components();
+    let is_bare_name =
+        matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none();
+    if !is_bare_name {
+        return Some(program.to_path_buf());
+    }
+    let path_var = std::env::var_os("PATH")?;
+    std::env::split_paths(&path_var)
+        .map(|dir| dir.join(program))
+        .find(|candidate| candidate.is_file())
+}
+
+#[cfg(target_os = "linux")]
+fn has_appimage_magic_file(path: &Path) -> bool {
+    use std::io::Read;
+
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut header = [0_u8; 11];
+    file.read_exact(&mut header).is_ok() && has_appimage_magic(&header)
+}
+
+#[cfg(target_os = "linux")]
+fn has_appimage_magic(header: &[u8]) -> bool {
+    header.len() >= 11
+        && header.starts_with(b"\x7fELF")
+        && matches!(&header[8..11], b"AI\x01" | b"AI\x02")
+}
+
+#[cfg(target_os = "linux")]
+fn has_appimage_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("appimage"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -721,5 +803,42 @@ mod tests {
         .unwrap_or(false);
 
         assert!(exited, "Child process {pid} is still running after drop");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn parses_no_new_privs_from_proc_status() {
+        assert!(status_has_no_new_privs("Name:\tkatrain\nNoNewPrivs:\t1\n"));
+        assert!(status_has_no_new_privs("NoNewPrivs:     1"));
+        assert!(!status_has_no_new_privs("NoNewPrivs:\t0\n"));
+        assert!(!status_has_no_new_privs("Name:\tkatrain\n"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn detects_appimage_by_magic_or_extension() {
+        let dir = temp_dir("appimage_detect");
+
+        let renamed_type1 = dir.join("katago_v1");
+        fs::write(&renamed_type1, b"\x7fELF\x02\x01\x01\x00AI\x01rest").unwrap();
+        assert!(is_appimage_executable(&renamed_type1));
+
+        let renamed_type2 = dir.join("katago_v2");
+        fs::write(&renamed_type2, b"\x7fELF\x02\x01\x01\x00AI\x02rest").unwrap();
+        assert!(is_appimage_executable(&renamed_type2));
+
+        let by_ext = dir.join("KataGo.AppImage");
+        fs::write(&by_ext, b"stub").unwrap();
+        assert!(is_appimage_executable(&by_ext));
+
+        let plain_elf = dir.join("katago");
+        fs::write(&plain_elf, b"\x7fELF\x02\x01\x01\x00\x00\x00\x00rest").unwrap();
+        assert!(!is_appimage_executable(&plain_elf));
+
+        let tiny = dir.join("tiny");
+        fs::write(&tiny, b"\x7fELF").unwrap();
+        assert!(!is_appimage_executable(&tiny));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
