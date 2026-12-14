@@ -13,16 +13,14 @@ This repository uses Rust **edition 2024** (Cargo resolver `2`) and is split int
 | Crate | Responsibility | Allowed Dependencies | Forbidden |
 | :--- | :--- | :--- | :--- |
 | `crates/go-core` | Board state, Go rules (liberties, captures, suicide, simple ko, handicap setup), rule and komi normalization, Arena-indexed SGF tree, iterative SGF lexer/parser, exporter, and position replay | Pure Rust and lightweight core crates (`serde`, `thiserror`) | `tokio`, `egui`, `eframe`, file dialogs, or any I/O or async runtime dependency |
-| `crates/katago-client` | KataGo subprocess lifecycle, Analysis Engine JSON-lines protocol, async read/write loop, typed channel bridge, query debouncing, deduplication, and cancellation | `go-core`, `tokio`, `serde`, `serde_json`, `thiserror`, `tracing` | Any GUI dependency; exposing `tokio` types or raw child `stdin`/`stdout` pipe handles in the public API |
-| `crates/katrain-app` | `eframe`/`egui` desktop shell, responsive layout, board and analysis overlay rendering, variation tree panel, dual winrate/score graph, shortcuts, TOML config (`~/.config/katrain-rs/config.toml`, overridden by `KATRAIN_CONFIG`), font fallback, and native SGF file I/O | `go-core`, `katago-client`, `eframe`, `egui`, `egui_plot`, `rfd`, `serde`, `toml`, `tracing`, `tracing-subscriber` | Computing Go rules or constructing/parsing raw KataGo JSON inside UI code |
+| `crates/katago-client` | KataGo subprocess lifecycle (including Linux `NoNewPrivs` AppImage fallback), Analysis Engine JSON-lines protocol, async read/write loop, typed channel bridge, query debouncing, priority-aware scheduling, deduplication, and cancellation | `go-core`, `tokio`, `serde`, `serde_json`, `thiserror`, `tracing` | Any GUI dependency; exposing `tokio` types or raw child `stdin`/`stdout` pipe handles in the public API |
+| `crates/katrain-app` | `eframe`/`egui` desktop shell, responsive layout, board and analysis overlay rendering, variation tree panel, dual winrate/score graph, shortcuts, 4-language UI (`i18n`), TOML config (`~/.config/katrain-rs/config.toml`, overridden by `KATRAIN_CONFIG`), multi-script font fallback, background mainline batch analysis, and native SGF file I/O | `go-core`, `katago-client`, `eframe`, `egui`, `egui_plot`, `rfd`, `serde`, `toml`, `tracing`, `tracing-subscriber` | Computing Go rules or constructing/parsing raw KataGo JSON inside UI code |
 
 ### Key Module Layout
-
 - `crates/katago-client/src/`: `lib.rs`, `client.rs`, `error.rs`, `message.rs`, `process.rs`, `protocol.rs`, and private `scheduler.rs`.
-- `crates/katrain-app/src/`: `main.rs`, `app.rs`, `analysis_overlay.rs`, `board_view.rs`, `config.rs`, `engine.rs`, `fonts.rs`, `graph_view.rs`, `layout.rs`, `logging.rs`, `navigation.rs`, `sgf_io.rs`, and `tree_view.rs` `i18n/(mod.rs, en.rs, zh_cn.rs, ja.rs, ko.rs)`.
+- `crates/katrain-app/src/`: `main.rs`, `app.rs`, `analysis_overlay.rs`, `board_view.rs`, `config.rs`, `engine.rs`, `fonts.rs`, `graph_view.rs`, `i18n/` (`mod.rs`, `en.rs`, `zh_cn.rs`, `ja.rs`, `ko.rs`), `layout.rs`, `logging.rs`, `navigation.rs`, `sgf_io.rs`, and `tree_view.rs`.
 
 ### Dependency Rules
-
 - Declare shared dependency versions in root `Cargo.toml` under `[workspace.dependencies]` and inherit them via `{ workspace = true }`.
 - Keep `eframe`, `egui`, and `egui_plot` locked to the same `0.31` minor series.
 - NEVER upgrade major versions, replace chosen frameworks, or add new crates without explicit approval. If a new dependency is strictly needed, explain why before modifying `Cargo.toml`.
@@ -66,7 +64,7 @@ This repository uses Rust **edition 2024** (Cargo resolver `2`) and is split int
   - UI views convert values to the user's selected Black/White viewing perspective (synchronized across the info card, winrate bar, graph, tree tooltips, and hover PV summary). Move-loss deltas MUST remain relative to the side to move's best candidate.
 - **Serialization contracts**:
   - Dispatch inbound KataGo JSON lines explicitly by key (`error`, `warning`, `action`, `noResults == true`) rather than `#[serde(untagged)]`. Do NOT attach `deny_unknown_fields` to inbound protocol structs so extra fields from newer KataGo releases are ignored safely.
-  - Keep `deny_unknown_fields` on `AppConfig` so misspelled TOML keys produce errors instead of being silently ignored.
+  - Keep `deny_unknown_fields` on `AppConfig` (`default_visits > 0`, `batch_visits > 0`) so misspelled TOML keys or invalid visit counts produce errors instead of being silently ignored.
 
 ---
 
@@ -74,17 +72,18 @@ This repository uses Rust **edition 2024** (Cargo resolver `2`) and is split int
 
 - **Thread isolation**: `eframe`/`egui` runs on the main thread; `katago-client` encapsulates a single-threaded (`current_thread`) `tokio` runtime on a dedicated background thread. NEVER call `block_on`, `std::thread::sleep`, or blocking I/O inside `App::update`.
 - **Typed channel contract**: Communicate between the UI and engine strictly through explicit enums in `katago-client::message`:
-  - `EngineCommand`: typed analyze, cancel, cancel-all, and shutdown requests.
+  - `EngineCommand`: typed interactive analyze (`AnalyzeNode`), unthrottled background batch analyze (`AnalyzeBatch`), cancel, cancel-all, and shutdown requests.
   - `EngineEvent`: typed lifecycle and result events (e.g., `Ready`, `Update`, `Error`, `Exited`).
 - **Event-driven repainting (zero idle polling)**:
   - Pass `egui::Context::request_repaint` via `EngineClient::spawn_with_notifier` so background events wake the UI.
   - Drain pending events inside `App::update` solely via a non-blocking `try_recv()` loop. NEVER enable unconditional continuous repainting; the app MUST remain at zero polling while idle.
-- **Debouncing, cancellation & anti-staleness**:
-  - `katago-client`'s `QueryScheduler` enforces monotonic `RequestId` values, an 80 ms debounce window (`DEFAULT_DEBOUNCE_WINDOW`, without resetting the deadline for identical pending queries), pending/in-flight deduplication, preemption of prior searches on node switch (`cancel_previous_on_analyze`), `node_revision` high-water marks (cleared on `cancel_all`), streaming visits-regression filtering, and debug-only logging for late errors on canceled requests.
-  - `katrain-app`'s `EngineController` packs the high 24 bits of `tree_generation` and the low 40 bits of `GameNode::revision` into `wire_revision` to discard delayed responses arriving after switching boards or loading a new SGF.
+- **Debouncing, priority scheduling, cancellation & anti-staleness**:
+  - `katago-client`'s `QueryScheduler` enforces monotonic `RequestId` values, an 80 ms debounce window (`DEFAULT_DEBOUNCE_WINDOW`) for interactive focus queries (while dispatching `AnalyzeBatch` immediately), pending/in-flight deduplication, priority scheduling (`priority: 0` for focus queries ahead of `priority: -10` for batch queries), selective preemption (canceling only superseded focus queries or same-node batch queries so sibling in-flight batch searches stay alive), `node_revision` high-water marks (cleared on `cancel_all`), streaming visits-regression filtering, and debug-only logging for late errors on canceled requests.
+  - `katrain-app`'s `EngineController` runs reverse-order mainline batch scans at `batch_visits` within a bounded concurrent in-flight window, refines focused nodes at `default_visits`, requeues promoted nodes on focus switch, prevents lower-visit streaming snapshots from downgrading completed fast-scan results, and packs the high 24 bits of `tree_generation` and the low 40 bits of `GameNode::revision` into `wire_revision` to discard delayed responses across tree/board switches.
   - Stale or superseded responses MUST be dropped—never written to the wrong node or tree.
 - **Subprocess lifecycle**:
   - Spawn KataGo `analysis` via `tokio::process::Command` with `kill_on_drop(true)`.
+  - On Linux (`#[cfg(target_os = "linux")]`), detect `NoNewPrivs == 1` in `/proc/self/status` and inject `APPIMAGE_EXTRACT_AND_RUN=1` for AppImage binaries when unset so sandboxed terminals can launch AppImage engines without FUSE mount errors.
   - Continuously consume `stderr` in a dedicated async task to prevent pipe-buffer deadlocks.
   - Pausing analysis cancels active searches (`CancelAll`) while keeping the engine process warm. User-triggered stop shuts down the engine asynchronously off the main thread; window close performs final cleanup in `on_exit`.
 
@@ -103,7 +102,7 @@ This repository uses Rust **edition 2024** (Cargo resolver `2`) and is split int
 ## 6. Change Scope & Anti-Loop Discipline
 
 - **Single-purpose changes**: The core 24-item MVP is complete. Restrict each task or PR to one cohesive goal touching only the relevant files and crates. Do NOT bundle unrelated refactors, drive-by reformatting, or speculative abstractions.
-- **No unrequested post-MVP features**: Do not add AI bot personas, teaching auto-undo, sound effects, territory heatmaps, or background full-game batch analysis queues unless explicitly requested.
+- **No unrequested post-MVP features**: Do not add AI bot personas, teaching auto-undo, sound effects, or territory heatmaps unless explicitly requested.
 - **Font safety**: Preserve once-loaded multi-script CJK fallback loading (SC/JA/KO, with global override `KATRAIN_FONT_PATH` and per-script overrides `KATRAIN_FONT_SC_PATH`, `KATRAIN_FONT_JA_PATH`, and `KATRAIN_FONT_KO_PATH`), runtime fallback reordering via `apply_cjk_script_order` without disk I/O, and system bold candidate-label font loading (`KATRAIN_BOLD_FONT_PATH`, registered as the `bold-ui` family) with faux-bold / `Proportional` fallback so missing system fonts never trigger unregistered-family panics.
 - **3-attempt circuit breaker**: If the same Rust borrow-checker, trait-bound, or async type error fails to converge after 3 consecutive fix attempts, STOP guessing. Report the root cause with the minimal compiler output and propose revisiting the interface design.
 
