@@ -67,6 +67,7 @@ pub struct EngineController {
     analyses: HashMap<NodeId, CachedAnalysis>,
     batch_queue: VecDeque<NodeId>,
     in_flight_batch: Vec<ActiveRequest>,
+    batch_total: usize,
 }
 
 impl EngineController {
@@ -83,6 +84,7 @@ impl EngineController {
             analyses: HashMap::new(),
             batch_queue: VecDeque::new(),
             in_flight_batch: Vec::new(),
+            batch_total: 0,
         }
     }
 
@@ -640,6 +642,7 @@ impl EngineController {
             return;
         }
         self.batch_queue = collect_mainline_nodes(tree);
+        self.batch_total = self.batch_queue.len();
         if !self.auto_analyze {
             self.toggle_analysis(config, tree, position, ctx);
         }
@@ -653,14 +656,21 @@ impl EngineController {
         ctx.request_repaint();
     }
 
-    /// Displays the number of remaining main-line moves to be analyzed (optional; for use in the status bar or game information card).
-    pub fn pending_batch_count(&self) -> usize {
-        self.batch_queue.len() + self.in_flight_batch.len()
+    /// Returns `(completed, total)` node counts for the active background mainline batch scan.
+    pub fn batch_progress(&self) -> Option<(usize, usize)> {
+        let remaining = self.batch_queue.len() + self.in_flight_batch.len();
+        if remaining == 0 {
+            return None;
+        }
+        let total = self.batch_total.max(remaining);
+        let completed = total.saturating_sub(remaining);
+        Some((completed, total))
     }
 
     fn clear_batch(&mut self) {
         self.batch_queue.clear();
         self.in_flight_batch.clear();
+        self.batch_total = 0;
     }
 
     /// Returns only the promoted node to the front of the batch queue because
@@ -728,7 +738,7 @@ pub fn build_analyze_request(
         .skip(1)
         .any(|node| !node.setup_black.is_empty() || !node.setup_white.is_empty());
 
-    let (initial_stones, moves) = if has_interior_setup {
+    let (mut initial_stones, mut moves) = if has_interior_setup {
         (snapshot_board_stones(position), Vec::new())
     } else {
         let mut initial = Vec::new();
@@ -749,16 +759,21 @@ pub fn build_analyze_request(
         (initial, history)
     };
 
-    let expected_next = moves
+    let next_player = position.next_player();
+    if moves
         .last()
-        .map_or(Color::Black, |(color, _)| color.opponent());
-    let warning = if expected_next != position.next_player() {
-        Some(
-            "The player to move at the current node differs from the player inferred from the move sequence (for example, an empty-sequence fixed-handicap game or explicit PL). AnalyzeRequest does not yet pass initial_player, so KataGo will use its default player."
-                .to_string(),
-        )
+        .is_some_and(|(last_color, _)| last_color.opponent() != next_player)
+    {
+        initial_stones = snapshot_board_stones(position);
+        moves.clear();
+    }
+
+    let initial_player = if moves.is_empty() {
+        (next_player != Color::Black).then_some(next_player)
     } else {
-        None
+        moves
+            .first()
+            .and_then(|(first_color, _)| (*first_color == Color::White).then_some(Color::White))
     };
 
     let info = &tree.info;
@@ -771,11 +786,12 @@ pub fn build_analyze_request(
             rules: info.rules,
             komi: info.komi,
             initial_stones,
+            initial_player,
             moves,
             max_visits: Some(target_visits.max(1)),
             include_ownership: false,
         },
-        warning,
+        warning: None,
     })
 }
 
@@ -960,7 +976,7 @@ mod tests {
             ctrl.batch_queue.iter().copied().collect::<Vec<_>>(),
             vec![main[0]]
         );
-        assert_eq!(ctrl.pending_batch_count(), 3);
+        assert_eq!(ctrl.batch_progress(), Some((0, 3)));
         assert_eq!(ctrl.status(), EngineStatus::Analyzing { node_id: main[0] });
 
         // Sibling batch main[2] finishing while main[0] is focused preserves focus status.
@@ -1001,7 +1017,7 @@ mod tests {
 
         finish_batch(&mut ctrl, &tree, main[1], 4, 80);
         ctrl.pump_batch_queue(&tree, 80);
-        assert_eq!(ctrl.pending_batch_count(), 0);
+        assert_eq!(ctrl.batch_progress(), None);
         assert!(ctrl.active_request.is_none());
         assert_eq!(ctrl.status(), EngineStatus::Ready);
     }
@@ -1029,7 +1045,7 @@ mod tests {
         ctrl.pump_batch_queue(&tree, 200);
         assert_eq!(ctrl.in_flight_batch.len(), BATCH_IN_FLIGHT_LIMIT);
         assert_eq!(ctrl.batch_queue.len(), 2);
-        assert_eq!(ctrl.pending_batch_count(), main.len());
+        assert_eq!(ctrl.batch_progress(), Some((0, main.len())));
         assert_eq!(in_flight_ids(&ctrl), main[..BATCH_IN_FLIGHT_LIMIT]);
 
         finish_batch(&mut ctrl, &tree, main[1], 1, 200);
@@ -1064,41 +1080,41 @@ mod tests {
                 target_visits: 200,
             }];
             ctrl.batch_queue = VecDeque::from(main[1..].to_vec());
-            assert_eq!(ctrl.pending_batch_count(), 3);
+            assert_eq!(ctrl.batch_progress(), Some((0, 3)));
         };
 
         let mut ctrl = EngineController::new(true);
         seed(&mut ctrl);
         ctrl.reset_for_new_tree();
         assert!(ctrl.in_flight_batch.is_empty());
-        assert_eq!(ctrl.pending_batch_count(), 0);
+        assert_eq!(ctrl.batch_progress(), None);
 
         seed(&mut ctrl);
         ctrl.handle_event(&tree, EngineEvent::Error("boom".to_string()), 200);
         assert!(ctrl.in_flight_batch.is_empty());
-        assert_eq!(ctrl.pending_batch_count(), 0);
+        assert_eq!(ctrl.batch_progress(), None);
 
         seed(&mut ctrl);
         ctrl.handle_event(&tree, EngineEvent::Exited { code: Some(1) }, 200);
         assert!(ctrl.in_flight_batch.is_empty());
-        assert_eq!(ctrl.pending_batch_count(), 0);
+        assert_eq!(ctrl.batch_progress(), None);
 
         seed(&mut ctrl);
         ctrl.stop_engine_async(&ctx);
         assert!(ctrl.in_flight_batch.is_empty());
-        assert_eq!(ctrl.pending_batch_count(), 0);
+        assert_eq!(ctrl.batch_progress(), None);
 
         seed(&mut ctrl);
         ctrl.toggle_analysis(&AppConfig::default(), &tree, None, &ctx);
         assert!(!ctrl.is_auto_analyze());
         assert!(ctrl.in_flight_batch.is_empty());
-        assert_eq!(ctrl.pending_batch_count(), 0);
+        assert_eq!(ctrl.batch_progress(), None);
 
         let mut unconfigured = EngineController::new(false);
         unconfigured.start_mainline_analysis(&AppConfig::default(), &tree, None, &ctx);
         assert_eq!(unconfigured.status(), EngineStatus::Unconfigured);
         assert!(unconfigured.in_flight_batch.is_empty());
-        assert_eq!(unconfigured.pending_batch_count(), 0);
+        assert_eq!(ctrl.batch_progress(), None);
     }
 
     #[test]
@@ -1174,7 +1190,7 @@ mod tests {
     }
 
     #[test]
-    fn build_analyze_request_warns_when_white_to_play_without_moves() {
+    fn build_analyze_request_sets_initial_player_when_white_to_play_without_moves() {
         let mut tree = GameTree::new(GameInfo {
             handicap: 2,
             ..GameInfo::default()
@@ -1188,7 +1204,8 @@ mod tests {
         assert_eq!(pos.next_player(), Color::White);
 
         let built = build_analyze_request(&tree, root, &pos, 200, 1).unwrap();
-        assert!(built.warning.is_some());
+        assert_eq!(built.request.initial_player, Some(Color::White));
+        assert!(built.warning.is_none());
     }
 
     #[test]

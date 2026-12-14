@@ -17,10 +17,12 @@ This repository uses Rust **edition 2024** (Cargo resolver `2`) and is split int
 | `crates/katrain-app` | `eframe`/`egui` desktop shell, responsive layout, board and analysis overlay rendering, variation tree panel, dual winrate/score graph, shortcuts, 4-language UI (`i18n`), TOML config (`~/.config/katrain-rs/config.toml`, overridden by `KATRAIN_CONFIG`), multi-script font fallback, background mainline batch analysis, and native SGF file I/O | `go-core`, `katago-client`, `eframe`, `egui`, `egui_plot`, `rfd`, `serde`, `toml`, `tracing`, `tracing-subscriber` | Computing Go rules or constructing/parsing raw KataGo JSON inside UI code |
 
 ### Key Module Layout
+
 - `crates/katago-client/src/`: `lib.rs`, `client.rs`, `error.rs`, `message.rs`, `process.rs`, `protocol.rs`, and private `scheduler.rs`.
 - `crates/katrain-app/src/`: `main.rs`, `app.rs`, `analysis_overlay.rs`, `board_view.rs`, `config.rs`, `engine.rs`, `fonts.rs`, `graph_view.rs`, `i18n/` (`mod.rs`, `en.rs`, `zh_cn.rs`, `ja.rs`, `ko.rs`), `layout.rs`, `logging.rs`, `navigation.rs`, `sgf_io.rs`, and `tree_view.rs`.
 
 ### Dependency Rules
+
 - Declare shared dependency versions in root `Cargo.toml` under `[workspace.dependencies]` and inherit them via `{ workspace = true }`.
 - Keep `eframe`, `egui`, and `egui_plot` locked to the same `0.31` minor series.
 - NEVER upgrade major versions, replace chosen frameworks, or add new crates without explicit approval. If a new dependency is strictly needed, explain why before modifying `Cargo.toml`.

@@ -858,26 +858,28 @@ impl Language {
         }
     }
 
-    /// Append the compact remaining mainline queue count to an engine status badge.
-    pub(crate) fn engine_status_with_pending(self, base: &str, remaining: usize) -> String {
+    /// Append compact `completed/total` batch progress to an engine status badge.
+    pub(crate) fn engine_status_with_progress(
+        self,
+        base: &str,
+        completed: usize,
+        total: usize,
+    ) -> String {
         match self {
-            Self::En => format!("{base} ({remaining} left)"),
-            Self::ZhCn => format!("{base}（剩 {remaining}）"),
-            Self::Ja => format!("{base}（残{remaining}）"),
-            Self::Ko => format!("{base} ({remaining} 남음)"),
+            Self::En => format!("{base} ({completed}/{total})"),
+            Self::ZhCn => format!("{base}（{completed}/{total}）"),
+            Self::Ja => format!("{base}（{completed}/{total}）"),
+            Self::Ko => format!("{base} ({completed}/{total})"),
         }
     }
 
-    /// Hover tooltip describing the remaining nodes in the background mainline analysis queue.
-    pub(crate) fn batch_analysis_pending_tooltip(self, remaining: usize) -> String {
+    /// Hover tooltip describing background mainline batch analysis progress.
+    pub(crate) fn batch_analysis_progress_tooltip(self, completed: usize, total: usize) -> String {
         match self {
-            Self::En if remaining == 1 => {
-                "Background mainline analysis: 1 node remaining".to_owned()
-            }
-            Self::En => format!("Background mainline analysis: {remaining} nodes remaining"),
-            Self::ZhCn => format!("后台主线分析：剩余 {remaining} 个节点"),
-            Self::Ja => format!("バックグラウンド本譜解析: 残り{remaining}ノード"),
-            Self::Ko => format!("주 수순 백그라운드 분석: {remaining}개 노드 남음"),
+            Self::En => format!("Background mainline analysis: {completed}/{total} nodes analyzed"),
+            Self::ZhCn => format!("后台主线分析：已分析 {completed}/{total} 个节点"),
+            Self::Ja => format!("バックグラウンド本譜解析: {completed}/{total} ノード完了"),
+            Self::Ko => format!("주 수순 백그라운드 분석: {completed}/{total}개 노드 완료"),
         }
     }
 }
@@ -1224,26 +1226,29 @@ mod tests {
     }
 
     #[test]
-    fn batch_progress_labels_cover_all_languages_and_plural() {
+    fn batch_progress_labels_cover_all_languages() {
         assert_eq!(
-            Language::En.engine_status_with_pending("Engine: analyzing…", 12),
-            "Engine: analyzing… (12 left)"
+            Language::En.engine_status_with_progress("Engine: analyzing…", 3, 12),
+            "Engine: analyzing… (3/12)"
         );
         assert_eq!(
-            Language::ZhCn.engine_status_with_pending("引擎：分析中…", 12),
-            "引擎：分析中…（剩 12）"
+            Language::ZhCn.engine_status_with_progress("引擎：分析中…", 3, 12),
+            "引擎：分析中…（3/12）"
         );
         assert_eq!(
-            Language::En.batch_analysis_pending_tooltip(1),
-            "Background mainline analysis: 1 node remaining"
+            Language::En.batch_analysis_progress_tooltip(3, 12),
+            "Background mainline analysis: 3/12 nodes analyzed"
         );
         assert_eq!(
-            Language::En.batch_analysis_pending_tooltip(3),
-            "Background mainline analysis: 3 nodes remaining"
+            Language::ZhCn.batch_analysis_progress_tooltip(3, 12),
+            "后台主线分析：已分析 3/12 个节点"
         );
         for lang in Language::ALL {
-            assert!(lang.engine_status_with_pending("Base", 5).contains('5'));
-            assert!(lang.batch_analysis_pending_tooltip(5).contains('5'));
+            assert!(
+                lang.engine_status_with_progress("Base", 2, 5)
+                    .contains("2/5")
+            );
+            assert!(lang.batch_analysis_progress_tooltip(2, 5).contains("2/5"));
         }
     }
 }

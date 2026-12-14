@@ -448,27 +448,28 @@ fn paint_stones(
     let draw_highlight = radius >= MIN_STONE_RADIUS_FOR_HIGHLIGHT;
     let black_stroke = Stroke::new(0.8_f32, BLACK_STONE_RIM);
     let white_stroke = Stroke::new(0.9_f32, WHITE_STONE_RIM);
-    let black_halo = Color32::from_rgba_unmultiplied(255, 255, 255, 18);
-    let black_spec = Color32::from_rgba_unmultiplied(255, 255, 255, 34);
-    let white_glow = Color32::from_rgba_unmultiplied(255, 255, 255, 115);
-    let white_spec = Color32::from_rgba_unmultiplied(255, 255, 255, 145);
+    let black_halo = Color32::from_rgba_unmultiplied(238, 242, 248, 12);
+    let black_spec = Color32::from_rgba_unmultiplied(242, 246, 252, 20);
+    let white_glow = Color32::from_rgba_unmultiplied(255, 255, 255, 72);
+    let white_spec = Color32::from_rgba_unmultiplied(255, 255, 255, 96);
 
     for_each_stone(axes, stone_at, |center, color| match color {
         Color::Black => {
             painter.circle(center, radius, BLACK_STONE_FILL, black_stroke);
             if draw_highlight {
-                let sheen_center = center + Vec2::splat(-0.26_f32 * radius);
-                painter.circle_filled(sheen_center, radius * 0.50_f32, black_halo);
-                painter.circle_filled(sheen_center, radius * 0.24_f32, black_spec);
+                let halo_center = center + Vec2::splat(-0.22_f32 * radius);
+                let spec_center = center + Vec2::splat(-0.28_f32 * radius);
+                painter.circle_filled(halo_center, radius * 0.56_f32, black_halo);
+                painter.circle_filled(spec_center, radius * 0.26_f32, black_spec);
             }
         }
         Color::White => {
             painter.circle(center, radius, WHITE_STONE_FILL, white_stroke);
             if draw_highlight {
-                let glow_center = center + Vec2::splat(-0.14_f32 * radius);
+                let glow_center = center + Vec2::splat(-0.15_f32 * radius);
                 let spec_center = center + Vec2::splat(-0.28_f32 * radius);
-                painter.circle_filled(glow_center, radius * 0.72_f32, white_glow);
-                painter.circle_filled(spec_center, radius * 0.30_f32, white_spec);
+                painter.circle_filled(glow_center, radius * 0.68_f32, white_glow);
+                painter.circle_filled(spec_center, radius * 0.28_f32, white_spec);
             }
         }
     });

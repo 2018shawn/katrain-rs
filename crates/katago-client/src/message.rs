@@ -16,6 +16,8 @@ pub struct AnalyzeRequest {
     pub rules: Rules,
     pub komi: f32,
     pub initial_stones: Vec<(Color, Point)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_player: Option<Color>,
     pub moves: Vec<(Color, Move)>,
     pub max_visits: Option<u32>,
     pub include_ownership: bool,

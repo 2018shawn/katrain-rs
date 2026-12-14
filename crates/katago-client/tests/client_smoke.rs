@@ -57,6 +57,7 @@ fn client_connects_analyzes_empty_board_and_shuts_down() {
             rules: Rules::Chinese,
             komi: 7.5,
             initial_stones: Vec::new(),
+            initial_player: None,
             moves: Vec::new(),
             max_visits: Some(50),
             include_ownership: false,

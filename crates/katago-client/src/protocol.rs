@@ -145,7 +145,7 @@ impl AnalysisQuery {
         Ok(Self {
             id: request_id.to_wire_id(),
             initial_stones,
-            initial_player: None,
+            initial_player: req.initial_player.map(WireColor::from),
             moves,
             rules: req.rules.as_katago_str().to_string(),
             komi,
@@ -567,6 +567,7 @@ mod tests {
             rules: Rules::Chinese,
             komi: 7.5,
             initial_stones: Vec::new(),
+            initial_player: None,
             moves: Vec::new(),
             max_visits: None,
             include_ownership: false,
@@ -621,6 +622,7 @@ mod tests {
             rules: Rules::TrompTaylor,
             komi: 6.5,
             initial_stones: vec![(Color::Black, Point { x: 8, y: 0 })],
+            initial_player: Some(Color::White),
             moves: vec![
                 (Color::White, Move::Play(Point { x: 12, y: 8 })),
                 (Color::Black, Move::Pass),
@@ -990,5 +992,14 @@ mod tests {
             nan_resp.into_update(right_id),
             Err(ClientError::InvalidResponse { .. })
         ));
+    }
+
+    #[test]
+    fn forwards_request_initial_player_into_query() {
+        let mut req = sample_request();
+        req.initial_player = Some(Color::White);
+        let query = AnalysisQuery::from_request(RequestId(3), &req).unwrap();
+        let value: Value = serde_json::from_str(&query.to_json_line().unwrap()).unwrap();
+        assert_eq!(value["initialPlayer"], json!("W"));
     }
 }

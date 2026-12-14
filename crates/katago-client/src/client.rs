@@ -717,6 +717,7 @@ mod tests {
             rules: Rules::Chinese,
             komi: 7.5,
             initial_stones: Vec::new(),
+            initial_player: None,
             moves: Vec::new(),
             max_visits: Some(200),
             include_ownership: false,

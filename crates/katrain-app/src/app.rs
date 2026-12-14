@@ -236,28 +236,33 @@ impl KatrainApp {
                         ui.add_space(6.0_f32);
                         let status = self.engine.status();
                         let auto_analyze = self.engine.is_auto_analyze();
-                        let pending_batch = self.engine.pending_batch_count();
+                        let batch_progress = self.engine.batch_progress();
                         let (base, color) = engine_status_badge(status, auto_analyze, lang);
-                        let show_pending = pending_batch > 0
-                            && auto_analyze
+                        let show_progress = if auto_analyze
                             && matches!(
                                 status,
                                 EngineStatus::Starting
                                     | EngineStatus::Ready
                                     | EngineStatus::Analyzing { .. }
-                            );
-                        let badge = if show_pending {
+                            ) {
+                            batch_progress
+                        } else {
+                            None
+                        };
+                        let badge = if let Some((completed, total)) = show_progress {
                             ui.colored_label(
                                 color,
-                                lang.engine_status_with_pending(base, pending_batch),
+                                lang.engine_status_with_progress(base, completed, total),
                             )
                         } else {
                             ui.colored_label(color, base)
                         };
                         if let Some(err) = self.engine.last_error() {
                             badge.on_hover_text(err);
-                        } else if show_pending {
-                            badge.on_hover_text(lang.batch_analysis_pending_tooltip(pending_batch));
+                        } else if let Some((completed, total)) = show_progress {
+                            badge.on_hover_text(
+                                lang.batch_analysis_progress_tooltip(completed, total),
+                            );
                         }
 
                         ui.add_space(6.0_f32);
