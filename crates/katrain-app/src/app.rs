@@ -1,10 +1,10 @@
 use crate::analysis_overlay;
 use crate::board_view::{self, BoardGeometry, BoardRenderParams, HoverPreview};
 use crate::config::{AppConfig, LoadedConfig};
-
 use crate::engine::{self, EngineController, EngineStatus};
 use crate::fonts;
 use crate::graph_view::{self, GraphViewState};
+use crate::i18n::{Language, LanguageSetting};
 use crate::layout::{
     BOARD_OUTER_PADDING, LayoutMetrics, LayoutMode, STATUS_BAR_HEIGHT, TOP_BAR_HEIGHT,
     compute_layout, fit_board_rect,
@@ -65,12 +65,14 @@ pub(crate) struct KatrainApp {
     is_dirty: bool,
     file_notice: Option<FileNotice>,
     pending_action: Option<PendingAction>,
+    language: Language,
 }
 
 impl KatrainApp {
     pub(crate) fn new(cc: &eframe::CreationContext<'_>, loaded: LoadedConfig) -> Self {
         apply_theme(&cc.egui_ctx);
-        fonts::install_system_cjk_fallback(&cc.egui_ctx);
+        let language = loaded.config.language.resolve();
+        fonts::install_system_fonts(&cc.egui_ctx, language.cjk_script());
 
         let tree = GameTree::new(GameInfo::default());
         let (position, position_error) = replay_current(&tree);
@@ -98,6 +100,7 @@ impl KatrainApp {
             is_dirty: false,
             file_notice: None,
             pending_action: None,
+            language,
         }
     }
 
@@ -121,7 +124,7 @@ impl KatrainApp {
         self.tree = tree;
         self.position = position;
         self.position_error = position_error;
-        self.move_notice = current_pass_notice(&self.tree);
+        self.move_notice = current_pass_notice(&self.tree, self.language);
         self.pv_notice = None;
         self.file_notice = file_notice;
         if let Some(dir) = path.as_deref().and_then(sgf_io::non_empty_parent) {
@@ -144,25 +147,18 @@ impl KatrainApp {
 
     fn config_status_summary(&self) -> String {
         if self.config_created {
-            format!(
-                "Generated default configuration template: {}",
-                self.config_path.display()
-            )
+            self.language.config_created_notice(&self.config_path)
         } else if !self.config.has_engine_paths() {
-            format!(
-                "Configuration loaded (KataGo paths need to be set): {}",
-                self.config_path.display()
-            )
+            self.language.config_missing_paths_notice(&self.config_path)
         } else {
-            format!(
-                "Configuration loaded (default_visits={}): {}",
-                self.config.default_visits,
-                self.config_path.display()
-            )
+            self.language
+                .config_loaded_notice(self.config.default_visits, &self.config_path)
         }
     }
 
     fn render_top_bar(&mut self, ctx: &egui::Context) {
+        let lang = self.language;
+        let s = lang.strings();
         egui::TopBottomPanel::top("top_bar")
             .exact_height(TOP_BAR_HEIGHT)
             .frame(panel_frame(PANEL_BG, Margin::symmetric(12, 0)))
@@ -170,23 +166,15 @@ impl KatrainApp {
                 ui.horizontal_centered(|ui| {
                     ui.strong("KaTrain-rs");
                     ui.separator();
-                    if ui
-                        .button("Open")
-                        .on_hover_text("Open SGF game (Ctrl+O)")
-                        .clicked()
-                    {
+                    if ui.button(s.open).on_hover_text(s.open_tooltip).clicked() {
                         self.request_action(PendingAction::OpenDialog, ctx);
                     }
-                    if ui
-                        .button("Save")
-                        .on_hover_text("Save SGF game (Ctrl+S)")
-                        .clicked()
-                    {
+                    if ui.button(s.save).on_hover_text(s.save_tooltip).clicked() {
                         self.save_current_sgf(ctx);
                     }
                     if ui
-                        .button("Save As")
-                        .on_hover_text("Save SGF game as (Ctrl+Shift+S)")
+                        .button(s.save_as)
+                        .on_hover_text(s.save_as_tooltip)
                         .clicked()
                     {
                         self.save_sgf_as(ctx);
@@ -197,22 +185,26 @@ impl KatrainApp {
                     let current_y = self.tree.info.board_y;
                     for size in PRESET_BOARD_SIZES {
                         let selected = current_x == size && current_y == size;
-                        if ui.selectable_label(selected, format!("{size}x{size}")).clicked() && !selected
+                        if ui
+                            .selectable_label(selected, lang.board_size_label(size))
+                            .clicked()
+                            && !selected
                         {
                             self.request_action(PendingAction::NewBoard(size), ctx);
                         }
                     }
 
                     ui.separator();
-                    ui.toggle_value(&mut self.show_coords, "Coordinates");
-                    ui.toggle_value(&mut self.show_hints, "Candidates")
-                        .on_hover_text("Show or hide AI candidate markers and hover PV previews");
+                    ui.toggle_value(&mut self.show_coords, s.coords)
+                        .on_hover_text(s.coords_tooltip);
+                    ui.toggle_value(&mut self.show_hints, s.hints)
+                        .on_hover_text(s.hints_tooltip);
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if self.engine.is_running() {
                             if ui
-                                .button("Stop")
-                                .on_hover_text("Stop the KataGo background process")
+                                .button(s.stop_engine)
+                                .on_hover_text(s.stop_engine_tooltip)
                                 .clicked()
                             {
                                 self.engine.stop_engine_async(ctx);
@@ -222,17 +214,14 @@ impl KatrainApp {
 
                         let has_paths = self.config.has_engine_paths();
                         let button_label = if self.engine.is_auto_analyze() {
-                            "Pause Analysis"
+                            s.pause_analysis
                         } else {
-                            "Start Analysis"
+                            s.start_analysis
                         };
-                        let disabled_hint = format!(
-                            "Set katago_path, model_path, and config_path in {} first",
-                            self.config_path.display()
-                        );
+                        let disabled_hint = lang.engine_paths_missing_hint(&self.config_path);
                         if ui
                             .add_enabled(has_paths, egui::Button::new(button_label))
-                            .on_hover_text("Toggle automatic analysis for the current position (Space); pausing keeps the engine running")
+                            .on_hover_text(s.toggle_analysis_tooltip)
                             .on_disabled_hover_text(disabled_hint)
                             .clicked()
                         {
@@ -248,22 +237,58 @@ impl KatrainApp {
                         let (label, color) = engine_status_badge(
                             self.engine.status(),
                             self.engine.is_auto_analyze(),
+                            lang,
                         );
                         let badge = ui.colored_label(color, label);
                         if let Some(err) = self.engine.last_error() {
                             badge.on_hover_text(err);
                         }
+
+                        ui.add_space(6.0_f32);
+                        let prev_lang = self.language;
+                        egui::ComboBox::from_id_salt("language_selector")
+                            .selected_text(self.language.native_name())
+                            .width(88.0_f32)
+                            .show_ui(ui, |ui| {
+                                for option in Language::ALL {
+                                    ui.selectable_value(
+                                        &mut self.language,
+                                        option,
+                                        option.native_name(),
+                                    );
+                                }
+                            })
+                            .response
+                            .on_hover_text(s.language_tooltip);
+                        if self.language != prev_lang {
+                            let setting = LanguageSetting::from(self.language);
+                            fonts::apply_cjk_script_order(ctx, self.language.cjk_script());
+                            self.pv_notice = None;
+                            self.move_notice = current_pass_notice(&self.tree, self.language);
+                            match self.config.save_language_at(&self.config_path, setting) {
+                                Ok(()) => {
+                                    self.config.language = setting;
+                                }
+                                Err(err) => {
+                                    tracing::warn!(path = %self.config_path.display(), "{err}");
+                                    self.file_notice = Some(FileNotice::error(
+                                        self.language.language_save_failed_notice(&err.to_string()),
+                                    ));
+                                }
+                            }
+                            self.sync_window_title(ctx);
+                            ctx.request_repaint();
+                        }
+                        ui.add_space(6.0_f32);
                     });
                 });
             });
     }
 
     fn render_status_bar(&self, ctx: &egui::Context) {
+        let lang = self.language;
         let (board_w, board_h) = self.last_board_px;
-        let right_text = format!(
-            "{} | Board {board_w}×{board_h} px | Idle (no polling)",
-            self.last_mode.label()
-        );
+        let right_text = lang.status_right_label(self.last_mode.label(lang), board_w, board_h);
 
         egui::TopBottomPanel::bottom("status_bar")
             .exact_height(STATUS_BAR_HEIGHT)
@@ -274,7 +299,11 @@ impl KatrainApp {
                         ui.colored_label(MUTED_TEXT, right_text);
                         ui.separator();
                         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                            let (text, tooltip, color) = if let Some(err) = &self.position_error {
+                            let position_error_text = self
+                                .position_error
+                                .as_deref()
+                                .map(|err| lang.position_rebuild_error(err));
+                            let (text, tooltip, color) = if let Some(err) = &position_error_text {
                                 (err.clone(), Some(err.as_str()), STATUS_ERROR)
                             } else if let Some(pv) = &self.pv_notice {
                                 (pv.clone(), Some(pv.as_str()), STATUS_READY_HINT)
@@ -375,76 +404,67 @@ impl KatrainApp {
     }
 
     fn render_game_info_card(&self, ui: &mut egui::Ui) {
+        let lang = self.language;
+        let s = lang.strings();
         let info = &self.tree.info;
-        let black_name = info.player_black.as_deref().unwrap_or("Black");
-        let white_name = info.player_white.as_deref().unwrap_or("White");
+        let black_name = info.player_black.as_deref().unwrap_or(s.black);
+        let white_name = info.player_white.as_deref().unwrap_or(s.white);
         let depth = self.tree.get(self.tree.current()).map_or(0, |n| n.depth);
-        let (turn_label, black_caps, white_caps) = match &self.position {
-            Some(pos) => {
-                let turn = match pos.next_player() {
-                    Color::Black => "Black to play",
-                    Color::White => "White to play",
-                };
-                (turn, pos.captures_black(), pos.captures_white())
-            }
-            None => ("Position replay failed", 0, 0),
+        let (next_player, black_caps, white_caps) = match &self.position {
+            Some(pos) => (
+                Some(pos.next_player()),
+                pos.captures_black(),
+                pos.captures_white(),
+            ),
+            None => (None, 0, 0),
         };
+        let rules_key = info.rules.to_string();
 
         card_frame().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.strong("Game Info");
+            ui.strong(s.game_info_title);
             ui.add_space(6.0);
-            render_player_row(ui, "●", black_name, black_caps);
-            render_player_row(ui, "○", white_name, white_caps);
+            render_player_row(ui, "●", black_name, &lang.captures_label(black_caps));
+            render_player_row(ui, "○", white_name, &lang.captures_label(white_caps));
             ui.separator();
-            ui.label(format!("Move {depth} · {turn_label}"));
+            ui.label(lang.move_turn_label(depth, next_player));
             ui.colored_label(
                 MUTED_TEXT,
-                format!(
-                    "{}×{} · {} · Komi {:.1}",
-                    info.board_x, info.board_y, info.rules, info.komi
-                ),
+                lang.board_meta_label(info.board_x, info.board_y, &rules_key, info.komi),
             );
             if info.handicap >= 2 {
-                ui.colored_label(MUTED_TEXT, format!("Handicap: {}", info.handicap));
+                ui.colored_label(MUTED_TEXT, lang.handicap_label(info.handicap));
             }
             if let Some(result) = &info.result {
-                ui.colored_label(MUTED_TEXT, format!("Result: {result}"));
+                ui.colored_label(MUTED_TEXT, lang.result_label(result));
             }
             ui.separator();
             self.render_analysis_summary(ui, info.board_x, info.board_y);
         });
     }
+
     fn render_nav_card(&mut self, ui: &mut egui::Ui) {
+        let lang = self.language;
+        let s = lang.strings();
         let nav = NavState::from_tree(&self.tree);
         let can_play = self.position.is_some();
         card_frame().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             ui.horizontal_wrapped(|ui| {
-                if nav_button(ui, "|<", nav.can_go_back, "Go to start (Home)") {
+                if nav_button(ui, "|<", nav.can_go_back, s.nav_start_tooltip) {
                     self.navigate(NavAction::GoToRoot, ui.ctx());
                 }
-                if nav_button(
-                    ui,
-                    "<",
-                    nav.can_go_back,
-                    "Previous move (← / scroll up; Shift+← or PageUp: back 10 moves)",
-                ) {
+                if nav_button(ui, "<", nav.can_go_back, s.nav_prev_tooltip) {
                     self.navigate(NavAction::StepBack(1), ui.ctx());
                 }
-                if nav_button(
-                    ui,
-                    ">",
-                    nav.can_go_forward,
-                    "Next move (→ / scroll down; Shift+→ or PageDown: forward 10 moves)",
-                ) {
+                if nav_button(ui, ">", nav.can_go_forward, s.nav_next_tooltip) {
                     self.navigate(NavAction::StepForward(1), ui.ctx());
                 }
-                if nav_button(ui, ">|", nav.can_go_forward, "Go to end of main line (End)") {
+                if nav_button(ui, ">|", nav.can_go_forward, s.nav_end_tooltip) {
                     self.navigate(NavAction::GoToEnd, ui.ctx());
                 }
                 ui.separator();
-                if nav_button(ui, "Pass", can_play, "Pass (P)") {
+                if nav_button(ui, s.pass, can_play, s.pass_tooltip) {
                     self.try_play_move(Move::Pass, ui.ctx());
                 }
             });
@@ -453,20 +473,19 @@ impl KatrainApp {
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
                     if let Some((index, total)) = nav.sibling_branch {
-                        if nav_button(ui, "↑", index > 1, "Previous sibling branch (↑)") {
+                        if nav_button(ui, "↑", index > 1, s.nav_prev_sibling_tooltip) {
                             self.navigate(NavAction::SwitchSibling(-1), ui.ctx());
                         }
-                        if nav_button(ui, "↓", index < total, "Next sibling branch (↓)") {
+                        if nav_button(ui, "↓", index < total, s.nav_next_sibling_tooltip) {
                             self.navigate(NavAction::SwitchSibling(1), ui.ctx());
                         }
-                        let kind = if index == 1 { "Main line" } else { "Variation" };
-                        ui.colored_label(MUTED_TEXT, format!("{kind} {index}/{total}"));
+                        ui.colored_label(MUTED_TEXT, lang.nav_sibling_label(index, total));
                     }
                     if nav.child_count > 1 {
                         if nav.sibling_branch.is_some() {
                             ui.separator();
                         }
-                        ui.colored_label(MUTED_TEXT, format!("{} continuations", nav.child_count));
+                        ui.colored_label(MUTED_TEXT, lang.nav_continuations_label(nav.child_count));
                     }
                 });
             }
@@ -474,6 +493,7 @@ impl KatrainApp {
     }
 
     fn render_board_area(&mut self, ctx: &egui::Context) {
+        let lang = self.language;
         egui::CentralPanel::default()
             .frame(Frame::default().fill(CANVAS_BG).inner_margin(Margin::ZERO))
             .show(ctx, |ui| {
@@ -528,6 +548,7 @@ impl KatrainApp {
                                 update,
                                 marker,
                                 perspective,
+                                lang,
                             )
                         })
                     }
@@ -616,7 +637,7 @@ impl KatrainApp {
                 } else {
                     ui.scope_builder(egui::UiBuilder::new().max_rect(canvas_rect), |ui| {
                         ui.centered_and_justified(|ui| {
-                            ui.colored_label(STATUS_ERROR, "Failed to replay the current position");
+                            ui.colored_label(STATUS_ERROR, lang.strings().board_replay_failed);
                         });
                     });
                 }
@@ -639,7 +660,9 @@ impl KatrainApp {
         let mut probe = current_pos.clone();
         if let Err(err) = probe.play(mv) {
             let info = &self.tree.info;
-            if let Some(notice) = format_illegal_move(&err, info.board_x, info.board_y) {
+            if let Some(notice) =
+                format_illegal_move(&err, info.board_x, info.board_y, self.language)
+            {
                 self.move_notice = Some(notice);
                 ctx.request_repaint();
             }
@@ -665,7 +688,7 @@ impl KatrainApp {
         self.position = position;
         self.position_error = position_error;
         self.move_notice = match mv {
-            Move::Pass => Some(format!("{} passes", color_label(color))),
+            Move::Pass => Some(self.language.pass_notice(color)),
             Move::Play(_) => None,
         };
         self.engine.on_current_node_changed(
@@ -696,12 +719,18 @@ impl KatrainApp {
                     ctx.request_repaint();
                 }
                 ShortcutAction::ToggleAnalysis => {
-                    self.engine.toggle_analysis(
-                        &self.config,
-                        &self.tree,
-                        self.position.as_ref(),
-                        ctx,
-                    );
+                    if self.config.has_engine_paths() {
+                        self.engine.toggle_analysis(
+                            &self.config,
+                            &self.tree,
+                            self.position.as_ref(),
+                            ctx,
+                        );
+                    } else {
+                        self.move_notice =
+                            Some(self.language.engine_paths_missing_hint(&self.config_path));
+                        ctx.request_repaint();
+                    }
                 }
             }
         }
@@ -716,7 +745,7 @@ impl KatrainApp {
         self.position = position;
         self.position_error = position_error;
         // Clear the notice when leaving a pass node and restore it when returning, avoiding confusion when no move marker is shown.
-        self.move_notice = current_pass_notice(&self.tree);
+        self.move_notice = current_pass_notice(&self.tree, self.language);
         ctx.request_repaint();
         true
     }
@@ -728,7 +757,7 @@ impl KatrainApp {
         let (position, position_error) = replay_current(&self.tree);
         self.position = position;
         self.position_error = position_error;
-        self.move_notice = current_pass_notice(&self.tree);
+        self.move_notice = current_pass_notice(&self.tree, self.language);
         self.pv_notice = None;
         self.file_notice = None;
         self.engine.on_current_node_changed(
@@ -741,6 +770,8 @@ impl KatrainApp {
     }
 
     fn render_analysis_summary(&self, ui: &mut egui::Ui, board_x: u8, board_y: u8) {
+        let lang = self.language;
+        let s = lang.strings();
         let current_id = self.tree.current();
         if let Some(update) = self.engine.analysis_for(&self.tree, current_id) {
             let root = &update.root;
@@ -749,60 +780,56 @@ impl KatrainApp {
                 root.black_winrate,
                 root.black_score_lead,
                 perspective,
+                lang,
             ));
             ui.add_space(2.0_f32);
             render_winrate_bar(ui, root.black_winrate, perspective);
             ui.add_space(2.0_f32);
 
-            let phase = if update.is_during_search {
-                " (searching…)"
-            } else {
-                ""
-            };
-            let best = update
-                .moves
-                .first()
-                .map(|cand| {
-                    format!(
-                        " · Best: {}",
-                        engine::format_move(cand.mv, board_x, board_y)
-                    )
-                })
-                .unwrap_or_default();
-            ui.colored_label(MUTED_TEXT, format!("visits {}{phase}{best}", root.visits));
+            let best = update.moves.first().map(|cand| match cand.mv {
+                Move::Pass => s.pass.to_owned(),
+                Move::Play(_) => engine::format_move(cand.mv, board_x, board_y),
+            });
+            ui.colored_label(
+                MUTED_TEXT,
+                lang.analysis_visits_best_line(
+                    root.visits,
+                    update.is_during_search,
+                    best.as_deref(),
+                ),
+            );
             return;
         }
 
         let (hint, color) = match self.engine.status() {
             EngineStatus::Analyzing { node_id } if node_id == current_id => {
-                ("AI is analyzing the current position…", STATUS_READY_HINT)
+                (s.analysis_hint_analyzing, STATUS_READY_HINT)
             }
-            EngineStatus::Starting => (
-                "Waiting for the KataGo startup handshake…",
-                STATUS_READY_HINT,
-            ),
-            EngineStatus::Error => (
-                "Engine error (hover over the status bar for details)",
-                STATUS_ERROR,
-            ),
-            EngineStatus::Unconfigured => ("KataGo paths are not configured", MUTED_TEXT),
-            _ => ("Press Space or click “Start Analysis”", MUTED_TEXT),
+            EngineStatus::Starting => (s.analysis_hint_starting, STATUS_READY_HINT),
+            EngineStatus::Error => (s.analysis_hint_error, STATUS_ERROR),
+            EngineStatus::Unconfigured => (s.analysis_hint_unconfigured, MUTED_TEXT),
+            _ => (s.analysis_hint_idle, MUTED_TEXT),
         };
         ui.colored_label(color, hint);
     }
 
     fn render_branch_tree_card(&mut self, ui: &mut egui::Ui, id_salt: &str, body_height: f32) {
+        let lang = self.language;
         let perspective = self.graph_view.perspective;
         let mut clicked = None;
         card_frame().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
             let tree = &self.tree;
             let engine = &self.engine;
-            clicked = self
-                .tree_view
-                .show(ui, id_salt, body_height, tree, perspective, |node_id| {
-                    engine.analysis_for(tree, node_id)
-                });
+            clicked = self.tree_view.show(
+                ui,
+                id_salt,
+                body_height,
+                tree,
+                perspective,
+                lang,
+                |node_id| engine.analysis_for(tree, node_id),
+            );
         });
         if let Some(node_id) = clicked {
             self.select_node(node_id, ui.ctx());
@@ -810,6 +837,7 @@ impl KatrainApp {
     }
 
     fn render_eval_graph_card(&mut self, ui: &mut egui::Ui, id_salt: &str, body_height: f32) {
+        let lang = self.language;
         let prev_perspective = self.graph_view.perspective;
         let mut clicked = None;
         card_frame().show(ui, |ui| {
@@ -818,7 +846,7 @@ impl KatrainApp {
             let engine = &self.engine;
             clicked = self
                 .graph_view
-                .show(ui, id_salt, body_height, tree, |node_id| {
+                .show(ui, id_salt, body_height, tree, lang, |node_id| {
                     engine.analysis_for(tree, node_id)
                 });
         });
@@ -832,17 +860,12 @@ impl KatrainApp {
     }
 
     pub fn open_sgf_path(&mut self, path: PathBuf, ctx: &egui::Context) {
-        match sgf_io::read_sgf_file(&path) {
+        match sgf_io::read_sgf_file(&path, self.language) {
             Ok(loaded) => {
                 let name = sgf_io::display_file_name(&path);
-                let text = if loaded.game_count > 1 {
-                    format!(
-                        "Opened {name} ({} games; loaded game 1 · {} nodes)",
-                        loaded.game_count, loaded.node_count
-                    )
-                } else {
-                    format!("Opened {name} ({} nodes)", loaded.node_count)
-                };
+                let text =
+                    self.language
+                        .sgf_opened_notice(&name, loaded.game_count, loaded.node_count);
                 tracing::info!(
                     path = %path.display(),
                     games = loaded.game_count,
@@ -862,7 +885,7 @@ impl KatrainApp {
     fn open_sgf_dialog(&mut self, ctx: &egui::Context) {
         let initial_dir =
             sgf_io::initial_dialog_dir(self.current_file.as_deref(), self.last_sgf_dir.as_deref());
-        if let Some(path) = sgf_io::pick_open_path(initial_dir.as_deref()) {
+        if let Some(path) = sgf_io::pick_open_path(initial_dir.as_deref(), self.language) {
             self.open_sgf_path(path, ctx);
         }
     }
@@ -880,7 +903,9 @@ impl KatrainApp {
             sgf_io::initial_dialog_dir(self.current_file.as_deref(), self.last_sgf_dir.as_deref());
         let default_name =
             sgf_io::default_save_filename(&self.tree.info, self.current_file.as_deref());
-        let Some(path) = sgf_io::pick_save_path(initial_dir.as_deref(), &default_name) else {
+        let Some(path) =
+            sgf_io::pick_save_path(initial_dir.as_deref(), &default_name, self.language)
+        else {
             return false;
         };
         self.save_sgf_to_path(path, ctx)
@@ -888,7 +913,7 @@ impl KatrainApp {
 
     fn save_sgf_to_path(&mut self, path: PathBuf, ctx: &egui::Context) -> bool {
         let path = sgf_io::ensure_sgf_extension(path);
-        match sgf_io::write_sgf_file(&path, &self.tree) {
+        match sgf_io::write_sgf_file(&path, &self.tree, self.language) {
             Ok(()) => {
                 let name = sgf_io::display_file_name(&path);
                 tracing::info!(path = %path.display(), "Saved SGF game");
@@ -897,7 +922,7 @@ impl KatrainApp {
                 }
                 self.current_file = Some(path);
                 self.is_dirty = false;
-                self.file_notice = Some(FileNotice::ok(format!("Saved {name}")));
+                self.file_notice = Some(FileNotice::ok(self.language.file_saved_notice(&name)));
                 self.sync_window_title(ctx);
                 ctx.request_repaint();
                 true
@@ -967,8 +992,12 @@ impl KatrainApp {
     }
 
     fn sync_window_title(&self, ctx: &egui::Context) {
-        let title =
-            sgf_io::format_window_title("KaTrain-rs", self.current_file.as_deref(), self.is_dirty);
+        let title = sgf_io::format_window_title(
+            "KaTrain-rs",
+            self.current_file.as_deref(),
+            self.is_dirty,
+            self.language,
+        );
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
     }
 
@@ -976,29 +1005,30 @@ impl KatrainApp {
         if self.pending_action.is_none() {
             return;
         }
+        let lang = self.language;
+        let s = lang.strings();
         let target_name = self
             .current_file
             .as_deref()
             .map(sgf_io::display_file_name)
-            .unwrap_or_else(|| "Untitled game".to_string());
+            .unwrap_or_else(|| s.unsaved_untitled_game.to_string());
         let mut choice = None;
-        egui::Window::new("Unsaved Changes")
+        egui::Window::new(s.unsaved_title)
+            .id(egui::Id::new("unsaved_changes_dialog"))
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
-                ui.label(format!(
-                    "{target_name} has unsaved moves or variations. Save before continuing?"
-                ));
+                ui.label(lang.unsaved_prompt(&target_name));
                 ui.add_space(10.0_f32);
                 ui.horizontal(|ui| {
-                    if ui.button("Save and Continue").clicked() {
+                    if ui.button(s.unsaved_save).clicked() {
                         choice = Some(0_u8);
                     }
-                    if ui.button("Discard Changes").clicked() {
+                    if ui.button(s.unsaved_discard).clicked() {
                         choice = Some(1_u8);
                     }
-                    if ui.button("Cancel").clicked() {
+                    if ui.button(s.unsaved_cancel).clicked() {
                         choice = Some(2_u8);
                     }
                 });
@@ -1019,6 +1049,7 @@ impl KatrainApp {
     }
 
     fn render_comment_card(&self, ui: &mut egui::Ui, id_salt: &str, max_height: f32) {
+        let s = self.language.strings();
         let comment = self
             .tree
             .get(self.tree.current())
@@ -1026,7 +1057,7 @@ impl KatrainApp {
             .unwrap_or("");
         card_frame().show(ui, |ui| {
             ui.set_min_width(ui.available_width());
-            ui.strong("Node Comment");
+            ui.strong(s.comment_title);
             ui.add_space(2.0_f32);
             ScrollArea::vertical()
                 .id_salt(id_salt)
@@ -1034,7 +1065,7 @@ impl KatrainApp {
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     if comment.is_empty() {
-                        ui.colored_label(MUTED_TEXT, "No comment for this node");
+                        ui.colored_label(MUTED_TEXT, s.comment_empty);
                     } else {
                         ui.add(Label::new(comment).wrap());
                     }
@@ -1078,7 +1109,7 @@ impl eframe::App for KatrainApp {
 fn replay_current(tree: &GameTree) -> (Option<Position>, Option<String>) {
     match tree.current_position() {
         Ok(pos) => (Some(pos), None),
-        Err(err) => (None, Some(format!("Failed to rebuild position: {err}"))),
+        Err(err) => (None, Some(err.to_string())),
     }
 }
 
@@ -1106,10 +1137,10 @@ fn card_frame() -> Frame {
         .inner_margin(Margin::same(10))
 }
 
-fn render_player_row(ui: &mut egui::Ui, marker: &str, name: &str, captures: u32) {
+fn render_player_row(ui: &mut egui::Ui, marker: &str, name: &str, captures_text: &str) {
     ui.horizontal(|ui| {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.colored_label(MUTED_TEXT, format!("Captures {captures}"));
+            ui.colored_label(MUTED_TEXT, captures_text);
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 ui.add(Label::new(format!("{marker} {name}")).truncate());
             });
@@ -1138,29 +1169,21 @@ fn build_hover_preview(position: &Position, point: Point) -> Option<HoverPreview
     })
 }
 
-fn format_illegal_move(err: &CoreError, board_x: u8, board_y: u8) -> Option<String> {
+fn format_illegal_move(
+    err: &CoreError,
+    board_x: u8,
+    board_y: u8,
+    lang: Language,
+) -> Option<String> {
     let coord = |p: Point| {
         p.to_gtp(board_x, board_y)
             .unwrap_or_else(|_| format!("({}, {})", p.x, p.y))
     };
     match *err {
         CoreError::PointOccupied { .. } | CoreError::OutOfBounds { .. } => None,
-        CoreError::Suicide { point } => Some(format!(
-            "{} is an illegal move: suicide is not allowed",
-            coord(point)
-        )),
-        CoreError::KoViolation { point } => Some(format!(
-            "{} is an illegal move: immediate ko recapture is not allowed",
-            coord(point)
-        )),
-        _ => Some(format!("Illegal move: {err}")),
-    }
-}
-
-const fn color_label(color: Color) -> &'static str {
-    match color {
-        Color::Black => "Black",
-        Color::White => "White",
+        CoreError::Suicide { point } => Some(lang.illegal_suicide_notice(&coord(point))),
+        CoreError::KoViolation { point } => Some(lang.illegal_ko_notice(&coord(point))),
+        _ => Some(lang.illegal_move_other_notice(&err.to_string())),
     }
 }
 
@@ -1171,22 +1194,27 @@ fn nav_button(ui: &mut egui::Ui, label: &str, enabled: bool, tooltip: &str) -> b
         .clicked()
 }
 
-fn current_pass_notice(tree: &GameTree) -> Option<String> {
+fn current_pass_notice(tree: &GameTree, lang: Language) -> Option<String> {
     match tree.get(tree.current())?.play {
-        Some((color, Move::Pass)) => Some(format!("{} passes", color_label(color))),
+        Some((color, Move::Pass)) => Some(lang.pass_notice(color)),
         _ => None,
     }
 }
 
-const fn engine_status_badge(status: EngineStatus, auto_analyze: bool) -> (&'static str, Color32) {
+const fn engine_status_badge(
+    status: EngineStatus,
+    auto_analyze: bool,
+    lang: Language,
+) -> (&'static str, Color32) {
+    let s = lang.strings();
     match status {
-        EngineStatus::Unconfigured => ("Engine: paths not configured", STATUS_WARN),
-        EngineStatus::Stopped => ("Engine: stopped", MUTED_TEXT),
-        EngineStatus::Starting => ("Engine: starting…", STATUS_READY_HINT),
-        EngineStatus::Ready if auto_analyze => ("Engine: ready", STATUS_OK),
-        EngineStatus::Ready => ("Engine: paused", STATUS_READY_HINT),
-        EngineStatus::Analyzing { .. } => ("Engine: analyzing…", STATUS_OK),
-        EngineStatus::Error => ("Engine: error", STATUS_ERROR),
+        EngineStatus::Unconfigured => (s.engine_unconfigured, STATUS_WARN),
+        EngineStatus::Stopped => (s.engine_stopped, MUTED_TEXT),
+        EngineStatus::Starting => (s.engine_starting, STATUS_READY_HINT),
+        EngineStatus::Ready if auto_analyze => (s.engine_ready, STATUS_OK),
+        EngineStatus::Ready => (s.engine_paused, STATUS_READY_HINT),
+        EngineStatus::Analyzing { .. } => (s.engine_analyzing, STATUS_OK),
+        EngineStatus::Error => (s.engine_error, STATUS_ERROR),
     }
 }
 

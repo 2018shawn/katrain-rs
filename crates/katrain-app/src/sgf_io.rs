@@ -1,3 +1,4 @@
+use crate::i18n::Language;
 use go_core::{GameInfo, GameTree, export_sgf, parse_sgf_collection};
 use rfd::FileDialog;
 use std::collections::HashSet;
@@ -50,10 +51,11 @@ pub enum FileShortcut {
 }
 
 /// Open the native "Open SGF" file dialog.
-pub fn pick_open_path(initial_dir: Option<&Path>) -> Option<PathBuf> {
+pub(crate) fn pick_open_path(initial_dir: Option<&Path>, lang: Language) -> Option<PathBuf> {
+    let s = lang.strings();
     let mut dialog = FileDialog::new()
-        .set_title("Open SGF Game")
-        .add_filter("SGF games", &["sgf", "SGF"]);
+        .set_title(s.dialog_open_sgf_title)
+        .add_filter(s.dialog_sgf_filter, &["sgf", "SGF"]);
     if let Some(dir) = initial_dir {
         dialog = dialog.set_directory(dir);
     }
@@ -61,10 +63,15 @@ pub fn pick_open_path(initial_dir: Option<&Path>) -> Option<PathBuf> {
 }
 
 /// Open the native "Save SGF" file dialog.
-pub fn pick_save_path(initial_dir: Option<&Path>, default_name: &str) -> Option<PathBuf> {
+pub(crate) fn pick_save_path(
+    initial_dir: Option<&Path>,
+    default_name: &str,
+    lang: Language,
+) -> Option<PathBuf> {
+    let s = lang.strings();
     let mut dialog = FileDialog::new()
-        .set_title("Save SGF Game")
-        .add_filter("SGF games", &["sgf", "SGF"])
+        .set_title(s.dialog_save_sgf_title)
+        .add_filter(s.dialog_sgf_filter, &["sgf", "SGF"])
         .set_file_name(default_name);
     if let Some(dir) = initial_dir {
         dialog = dialog.set_directory(dir);
@@ -73,40 +80,27 @@ pub fn pick_save_path(initial_dir: Option<&Path>, default_name: &str) -> Option<
 }
 
 /// Read and parse a UTF-8 SGF file (including regular-file and size-limit checks).
-pub fn read_sgf_file(path: &Path) -> Result<LoadedSgf, String> {
-    let metadata = fs::metadata(path)
-        .map_err(|err| format!("Failed to read file {}: {err}", path.display()))?;
+pub(crate) fn read_sgf_file(path: &Path, lang: Language) -> Result<LoadedSgf, String> {
+    let metadata =
+        fs::metadata(path).map_err(|err| lang.sgf_read_failed(path, &err.to_string()))?;
     if !metadata.is_file() {
-        return Err(format!(
-            "Selected path is not a regular file: {}",
-            path.display()
-        ));
+        return Err(lang.sgf_not_regular_file(path));
     }
     if metadata.len() > MAX_SGF_BYTES {
-        return Err(format!(
-            "File {} exceeds the size limit (maximum {} MiB)",
-            path.display(),
-            MAX_SGF_BYTES / (1024 * 1024)
-        ));
+        return Err(lang.sgf_too_large(path, MAX_SGF_BYTES / (1024 * 1024)));
     }
-    let bytes =
-        fs::read(path).map_err(|err| format!("Failed to read file {}: {err}", path.display()))?;
-    let content = String::from_utf8(bytes).map_err(|err| {
-        format!(
-            "File {} is not valid UTF-8 (first invalid byte at offset {})",
-            path.display(),
-            err.utf8_error().valid_up_to()
-        )
-    })?;
-    parse_sgf_str(&content).map_err(|err| format!("Failed to parse {}: {err}", path.display()))
+    let bytes = fs::read(path).map_err(|err| lang.sgf_read_failed(path, &err.to_string()))?;
+    let content = String::from_utf8(bytes)
+        .map_err(|err| lang.sgf_invalid_utf8(path, err.utf8_error().valid_up_to()))?;
+    parse_sgf_str(&content, lang).map_err(|err| lang.sgf_parse_failed(path, &err))
 }
 
 /// Parse an SGF collection and return the first game.
-pub fn parse_sgf_str(content: &str) -> Result<LoadedSgf, String> {
+pub(crate) fn parse_sgf_str(content: &str, lang: Language) -> Result<LoadedSgf, String> {
     let trees = parse_sgf_collection(content).map_err(|err| err.to_string())?;
     let game_count = trees.len();
     let Some(tree) = trees.into_iter().next() else {
-        return Err("File contains no games".to_string());
+        return Err(lang.sgf_no_games().to_string());
     };
     let node_count = count_live_nodes(&tree);
     Ok(LoadedSgf {
@@ -118,8 +112,8 @@ pub fn parse_sgf_str(content: &str) -> Result<LoadedSgf, String> {
 
 /// Serialize first, then atomically replace the target using a short-named temporary file in the same directory.
 /// This prevents partial failures from corrupting the original game or exceeding filename limits.
-pub fn write_sgf_file(path: &Path, tree: &GameTree) -> Result<(), String> {
-    let content = export_sgf(tree).map_err(|err| format!("Failed to serialize SGF: {err}"))?;
+pub(crate) fn write_sgf_file(path: &Path, tree: &GameTree, lang: Language) -> Result<(), String> {
+    let content = export_sgf(tree).map_err(|err| lang.sgf_serialize_failed(&err.to_string()))?;
     let parent = non_empty_parent(path).unwrap_or_else(|| Path::new("."));
     let pid = std::process::id();
     let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -133,15 +127,12 @@ pub fn write_sgf_file(path: &Path, tree: &GameTree) -> Result<(), String> {
     })();
     if let Err(err) = write_res {
         let _ = fs::remove_file(&tmp_path);
-        return Err(format!(
-            "Failed to write temporary file {}: {err}",
-            tmp_path.display()
-        ));
+        return Err(lang.sgf_write_temp_failed(&tmp_path, &err.to_string()));
     }
 
     if let Err(err) = replace_file(&tmp_path, path) {
         let _ = fs::remove_file(&tmp_path);
-        return Err(format!("Failed to save file {}: {err}", path.display()));
+        return Err(lang.sgf_save_failed(path, &err.to_string()));
     }
     Ok(())
 }
@@ -207,10 +198,17 @@ pub fn display_file_name(path: &Path) -> String {
 }
 
 /// Generate the main-window title, including `*` when there are unsaved changes.
-pub fn format_window_title(app_title: &str, current_path: Option<&Path>, is_dirty: bool) -> String {
+/// Generate the main-window title, including `*` when there are unsaved changes.
+pub(crate) fn format_window_title(
+    app_title: &str,
+    current_path: Option<&Path>,
+    is_dirty: bool,
+    lang: Language,
+) -> String {
+    let untitled = lang.strings().window_title_untitled;
     match (current_path, is_dirty) {
         (None, false) => app_title.to_string(),
-        (None, true) => format!("*Untitled - {app_title}"),
+        (None, true) => format!("*{untitled} - {app_title}"),
         (Some(path), false) => format!("{} - {app_title}", display_file_name(path)),
         (Some(path), true) => format!("*{} - {app_title}", display_file_name(path)),
     }
@@ -356,17 +354,42 @@ mod tests {
 
     #[test]
     fn format_window_title_tracks_path_and_dirty_flag() {
-        assert_eq!(format_window_title("KaTrain-rs", None, false), "KaTrain-rs");
         assert_eq!(
-            format_window_title("KaTrain-rs", None, true),
+            format_window_title("KaTrain-rs", None, false, Language::En),
+            "KaTrain-rs"
+        );
+        assert_eq!(
+            format_window_title("KaTrain-rs", None, true, Language::En),
             "*Untitled - KaTrain-rs"
         );
         assert_eq!(
-            format_window_title("KaTrain-rs", Some(Path::new("/a/b/demo.sgf")), false),
+            format_window_title("KaTrain-rs", None, true, Language::ZhCn),
+            "*未命名 - KaTrain-rs"
+        );
+        assert_eq!(
+            format_window_title("KaTrain-rs", None, true, Language::Ja),
+            "*無題 - KaTrain-rs"
+        );
+        assert_eq!(
+            format_window_title("KaTrain-rs", None, true, Language::Ko),
+            "*제목 없음 - KaTrain-rs"
+        );
+        assert_eq!(
+            format_window_title(
+                "KaTrain-rs",
+                Some(Path::new("/a/b/demo.sgf")),
+                false,
+                Language::En
+            ),
             "demo.sgf - KaTrain-rs"
         );
         assert_eq!(
-            format_window_title("KaTrain-rs", Some(Path::new("/a/b/demo.sgf")), true),
+            format_window_title(
+                "KaTrain-rs",
+                Some(Path::new("/a/b/demo.sgf")),
+                true,
+                Language::En
+            ),
             "*demo.sgf - KaTrain-rs"
         );
     }
@@ -379,11 +402,11 @@ mod tests {
         let mut tree = GameTree::new(GameInfo::default());
         let m1 = tree.play_or_select(Color::Black, Move::Play(Point { x: 15, y: 3 }));
         tree.get_mut(m1).unwrap().comment = "Opening on a star point".to_string();
-        write_sgf_file(&target, &tree).unwrap();
+        write_sgf_file(&target, &tree, Language::En).unwrap();
 
         // Verify overwrite behavior and ensure no temporary files remain.
         tree.play_or_select(Color::White, Move::Play(Point { x: 3, y: 15 }));
-        write_sgf_file(&target, &tree).unwrap();
+        write_sgf_file(&target, &tree, Language::En).unwrap();
 
         let entries: Vec<PathBuf> = fs::read_dir(&dir)
             .unwrap()
@@ -391,7 +414,7 @@ mod tests {
             .collect();
         assert_eq!(entries, vec![target.clone()]);
 
-        let loaded = read_sgf_file(&target).unwrap();
+        let loaded = read_sgf_file(&target, Language::En).unwrap();
         assert_eq!(loaded.game_count, 1);
         assert_eq!(loaded.node_count, 3);
         let first = loaded.tree.get(loaded.tree.root()).unwrap().children[0];
@@ -402,15 +425,18 @@ mod tests {
 
         let multi = dir.join("collection.sgf");
         fs::write(&multi, "(;SZ[9];B[ee])(;SZ[9];B[cc])").unwrap();
-        let multi_loaded = read_sgf_file(&multi).unwrap();
+        let multi_loaded = read_sgf_file(&multi, Language::En).unwrap();
         assert_eq!(multi_loaded.game_count, 2);
         assert_eq!(multi_loaded.node_count, 2);
 
         let bad_utf8 = dir.join("gbk.sgf");
         fs::write(&bad_utf8, [b'(', b';', 0xFF, b')']).unwrap();
-        let err = read_sgf_file(&bad_utf8).err().unwrap();
+        let err = read_sgf_file(&bad_utf8, Language::En).err().unwrap();
         assert!(err.contains("UTF-8"));
         assert!(err.contains('2'));
+        let err_zh = read_sgf_file(&bad_utf8, Language::ZhCn).err().unwrap();
+        assert!(err_zh.contains("UTF-8"));
+        assert!(err_zh.contains('2'));
 
         let _ = fs::remove_dir_all(&dir);
     }

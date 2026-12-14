@@ -19,7 +19,7 @@ This repository uses Rust **edition 2024** (Cargo resolver `2`) and is split int
 ### Key Module Layout
 
 - `crates/katago-client/src/`: `lib.rs`, `client.rs`, `error.rs`, `message.rs`, `process.rs`, `protocol.rs`, and private `scheduler.rs`.
-- `crates/katrain-app/src/`: `main.rs`, `app.rs`, `analysis_overlay.rs`, `board_view.rs`, `config.rs`, `engine.rs`, `fonts.rs`, `graph_view.rs`, `layout.rs`, `logging.rs`, `navigation.rs`, `sgf_io.rs`, and `tree_view.rs`.
+- `crates/katrain-app/src/`: `main.rs`, `app.rs`, `analysis_overlay.rs`, `board_view.rs`, `config.rs`, `engine.rs`, `fonts.rs`, `graph_view.rs`, `layout.rs`, `logging.rs`, `navigation.rs`, `sgf_io.rs`, and `tree_view.rs` `i18n/(mod.rs, en.rs, zh_cn.rs, ja.rs, ko.rs)`.
 
 ### Dependency Rules
 
@@ -96,15 +96,15 @@ This repository uses Rust **edition 2024** (Cargo resolver `2`) and is split int
 - **Git commits & PR titles**: Use English in Conventional Commits form `<type>(<crate>): <summary>` (subject line `<= 72` characters).
 - **Code, logs & library errors**: Use English across all crates for identifiers, comments, docstrings, `tracing` logs, `CoreError`, `ClientError`, and `EngineEvent::Error` strings emitted by `katago-client` (do not add new Chinese text in these layers).
 - **Agent docs (`AGENTS.md`)**: Use English.
-- **UI strings & app-level notices** (`katrain-app`): Keep Simplified Chinese to match the existing UI until i18n is explicitly introduced (underlying English errors from `go-core` / `katago-client` may be displayed verbatim in status bars or tooltips).
+- **UI strings & app-level notices** (`katrain-app`): Route all user-visible strings through `crates/katrain-app/src/i18n/` (`en`, `zh-CN`, `ja`, and `ko` kept in sync at compile time via `Strings`; `AppConfig.language` defaults to `"auto"` and falls back to `en`). Underlying English errors from `go-core`, `katago-client`, or OS I/O may be displayed verbatim inside localized wrappers, status bars, or tooltips.
 
 ---
 
 ## 6. Change Scope & Anti-Loop Discipline
 
 - **Single-purpose changes**: The core 24-item MVP is complete. Restrict each task or PR to one cohesive goal touching only the relevant files and crates. Do NOT bundle unrelated refactors, drive-by reformatting, or speculative abstractions.
-- **No unrequested post-MVP features**: Do not add AI bot personas, teaching auto-undo, sound effects, i18n, territory heatmaps, or background full-game batch analysis queues unless explicitly requested.
-- **Font safety**: Preserve system CJK fallback loading (`KATRAIN_FONT_PATH`) and system bold candidate-label font loading (`KATRAIN_BOLD_FONT_PATH`, registered as the `bold-ui` family) with faux-bold / `Proportional` fallback so missing system fonts never trigger unregistered-family panics.
+- **No unrequested post-MVP features**: Do not add AI bot personas, teaching auto-undo, sound effects, territory heatmaps, or background full-game batch analysis queues unless explicitly requested.
+- **Font safety**: Preserve once-loaded multi-script CJK fallback loading (SC/JA/KO, with global override `KATRAIN_FONT_PATH` and per-script overrides `KATRAIN_FONT_SC_PATH`, `KATRAIN_FONT_JA_PATH`, and `KATRAIN_FONT_KO_PATH`), runtime fallback reordering via `apply_cjk_script_order` without disk I/O, and system bold candidate-label font loading (`KATRAIN_BOLD_FONT_PATH`, registered as the `bold-ui` family) with faux-bold / `Proportional` fallback so missing system fonts never trigger unregistered-family panics.
 - **3-attempt circuit breaker**: If the same Rust borrow-checker, trait-bound, or async type error fails to converge after 3 consecutive fix attempts, STOP guessing. Report the root cause with the minimal compiler output and propose revisiting the interface design.
 
 ---

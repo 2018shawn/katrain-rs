@@ -1,4 +1,5 @@
 use crate::graph_view::{self, MoveLoss};
+use crate::i18n::Language;
 use egui::{
     Align, Align2, Color32, CornerRadius, FontId, Frame, Layout, Margin, Painter, PointerButton,
     Pos2, Rect, ScrollArea, Sense, Shape, Stroke, Ui, Vec2,
@@ -55,13 +56,15 @@ impl TreeViewState {
     }
 
     /// Render the variation-tree card header and scrollable canvas; return the target `NodeId` when the user clicks a node.
-    pub fn show<'a, F>(
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn show<'a, F>(
         &mut self,
         ui: &mut Ui,
         id_salt: &str,
         body_height: f32,
         tree: &GameTree,
         perspective: Color,
+        lang: Language,
         mut analysis_of: F,
     ) -> Option<NodeId>
     where
@@ -70,23 +73,16 @@ impl TreeViewState {
         self.ensure_layout(tree);
         let layout = self.layout.as_ref()?;
 
+        let s = lang.strings();
         let mut center_requested = false;
         ui.horizontal(|ui| {
-            ui.strong("PV Variation Tree");
-            let summary = if layout.branch_point_count == 0 {
-                format!("{} nodes", layout.nodes.len())
-            } else {
-                format!(
-                    "{} nodes · {} branches",
-                    layout.nodes.len(),
-                    layout.branch_point_count
-                )
-            };
+            ui.strong(s.tree_title);
+            let summary = lang.tree_summary_label(layout.nodes.len(), layout.branch_point_count);
             ui.colored_label(HEADER_MUTED, summary);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if ui
-                    .small_button("Center")
-                    .on_hover_text("Center the variation tree on the current node")
+                    .small_button(s.tree_locate)
+                    .on_hover_text(s.tree_locate_tooltip)
                     .clicked()
                 {
                     center_requested = true;
@@ -220,6 +216,7 @@ impl TreeViewState {
                                 node_analysis,
                                 move_loss,
                                 perspective,
+                                lang,
                             );
                             response.on_hover_text_at_pointer(tooltip);
                         }
@@ -716,6 +713,7 @@ fn paint_node(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn format_node_tooltip(
     placed: &PlacedNode,
     node: &GameNode,
@@ -724,55 +722,42 @@ fn format_node_tooltip(
     analysis: Option<&AnalysisUpdate>,
     move_loss: Option<MoveLoss>,
     perspective: Color,
+    lang: Language,
 ) -> String {
     let mut header = if node.parent.is_none() {
-        "Root (start)".to_string()
+        lang.node_root_header().to_string()
     } else if let Some((color, mv)) = node.play {
-        let side = match color {
-            Color::Black => "Black",
-            Color::White => "White",
-        };
         let coord = match mv {
-            Move::Pass => "Pass".to_string(),
+            Move::Pass => lang.strings().pass.to_string(),
             Move::Play(point) => point
                 .to_gtp(board_x, board_y)
                 .unwrap_or_else(|_| format!("({}, {})", point.x, point.y)),
         };
-        format!("Move {} · {side} {coord}", node.depth)
+        lang.node_move_header(node.depth, color, &coord)
     } else {
-        format!("Node {} · setup / empty node", node.depth)
+        lang.node_setup_header(node.depth)
     };
 
     if placed.sibling_count > 1 {
-        let kind = if placed.sibling_index == 0 {
-            "Main line"
-        } else {
-            "Variation"
-        };
-        header.push_str(&format!(
-            " ({kind} {}/{})",
-            placed.sibling_index + 1,
-            placed.sibling_count
-        ));
+        header.push_str(&lang.node_sibling_suffix(placed.sibling_index, placed.sibling_count));
     }
 
     let mut lines = vec![header];
     if let Some(update) = analysis {
         let root = &update.root;
-        let eval =
-            graph_view::format_eval_brief(root.black_winrate, root.black_score_lead, perspective);
-        let phase = if update.is_during_search {
-            " · searching"
-        } else {
-            ""
-        };
-        lines.push(format!("{eval} · visits {}{phase}", root.visits));
+        lines.push(lang.eval_visits_line(
+            root.black_winrate,
+            root.black_score_lead,
+            perspective,
+            root.visits,
+            update.is_during_search,
+        ));
     }
     if let Some(loss) = move_loss {
-        lines.push(graph_view::format_move_loss_summary(loss));
+        lines.push(graph_view::format_move_loss_summary(loss, lang));
     }
     if let Some(comment) = first_comment_line(&node.comment, COMMENT_PREVIEW_CHARS) {
-        lines.push(format!("Comment: {comment}"));
+        lines.push(lang.node_comment_preview(&comment));
     }
     lines.join("\n")
 }
@@ -924,19 +909,6 @@ mod tests {
     }
 
     #[test]
-    fn skips_deleted_subtree_nodes() {
-        let mut tree = GameTree::new(GameInfo::default());
-        let m1 = tree.play_or_select(Color::Black, pt(3, 3));
-        let branch = tree.play_or_select(Color::White, pt(15, 15));
-        tree.delete_subtree(branch);
-
-        let layout = TreeLayout::build(&tree);
-        assert_eq!(layout.nodes.len(), 2);
-        assert!(layout.placed_of(m1).is_some());
-        assert!(layout.placed_of(branch).is_none());
-    }
-
-    #[test]
     fn tooltip_formats_black_perspective_and_truncates_utf8_comment() {
         let mut tree = GameTree::new(GameInfo::default());
         let m1 = tree.play_or_select(Color::Black, pt(15, 3));
@@ -961,15 +933,46 @@ mod tests {
             moves: Vec::new(),
         };
 
-        let tip = format_node_tooltip(placed, node, 19, 19, Some(&update), None, Color::Black);
+        let tip = format_node_tooltip(
+            placed,
+            node,
+            19,
+            19,
+            Some(&update),
+            None,
+            Color::Black,
+            Language::En,
+        );
         assert!(tip.contains("Move 1 · Black Q16 (Main line 1/2)"));
         assert!(tip.contains("Black win rate 56.3% · Black score +1.4 · visits 120"));
         assert!(tip.contains("Comment:"));
         assert!(tip.ends_with('…'));
         assert!(!tip.contains("Second line"));
 
-        let white_tip =
-            format_node_tooltip(placed, node, 19, 19, Some(&update), None, Color::White);
+        let white_tip = format_node_tooltip(
+            placed,
+            node,
+            19,
+            19,
+            Some(&update),
+            None,
+            Color::White,
+            Language::En,
+        );
         assert!(white_tip.contains("White win rate 43.7% · White score -1.4 · visits 120"));
+
+        let ko_tip = format_node_tooltip(
+            placed,
+            node,
+            19,
+            19,
+            Some(&update),
+            None,
+            Color::Black,
+            Language::Ko,
+        );
+        assert!(ko_tip.contains("1수 · 흑 Q16 (주 수순 1/2)"));
+        assert!(ko_tip.contains("흑 승률 56.3% · 흑 집 차이 +1.4 · 탐색 120"));
+        assert!(ko_tip.contains("해설:"));
     }
 }

@@ -5,6 +5,7 @@ mod config;
 mod engine;
 mod fonts;
 mod graph_view;
+mod i18n;
 mod layout;
 mod logging;
 mod navigation;

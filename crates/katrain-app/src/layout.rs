@@ -1,3 +1,4 @@
+use crate::i18n::Language;
 use egui::{Rect, Vec2};
 
 /// Fixed top-toolbar height in logical pixels.
@@ -30,11 +31,8 @@ pub(crate) enum LayoutMode {
 }
 
 impl LayoutMode {
-    pub(crate) const fn label(self) -> &'static str {
-        match self {
-            Self::Wide => "Wide layout",
-            Self::Compact => "Compact layout",
-        }
+    pub(crate) const fn label(self, lang: Language) -> &'static str {
+        lang.layout_mode_label(matches!(self, Self::Wide))
     }
 }
 
@@ -175,5 +173,14 @@ mod tests {
         assert_eq!(fit_board_rect(container, 19, 19, 25.0).size(), Vec2::ZERO);
         assert_eq!(fit_board_rect(container, 0, 19, 0.0).size(), Vec2::ZERO);
         assert_eq!(fit_board_rect(container, 19, 0, 0.0).size(), Vec2::ZERO);
+    }
+
+    #[test]
+    fn layout_mode_label_matches_active_language() {
+        assert_eq!(LayoutMode::Wide.label(Language::En), "Wide");
+        assert_eq!(LayoutMode::Compact.label(Language::En), "Compact");
+        assert_eq!(LayoutMode::Wide.label(Language::ZhCn), "宽屏");
+        assert_eq!(LayoutMode::Compact.label(Language::Ja), "コンパクト");
+        assert_eq!(LayoutMode::Wide.label(Language::Ko), "와이드");
     }
 }

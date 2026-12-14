@@ -1,7 +1,7 @@
 use crate::board_view::BoardGeometry;
 use crate::engine;
 use crate::fonts;
-use crate::graph_view;
+use crate::i18n::Language;
 use egui::{Align2, Color32, FontFamily, FontId, Painter, Pos2, Stroke, Vec2};
 use go_core::{Color, Move, Point, Position};
 use katago_client::{AnalysisUpdate, MoveCandidate};
@@ -181,11 +181,13 @@ pub fn find_marker(markers: &[CandidateMarker], point: Point) -> Option<&Candida
 }
 
 /// Clone the current `Position` and replay a candidate's principal variation (PV), stopping safely at an illegal move or the move limit.
-pub fn build_pv_preview(
+/// Clone the current `Position` and replay a candidate's principal variation (PV), stopping safely at an illegal move or the move limit.
+pub(crate) fn build_pv_preview(
     base: &Position,
     update: &AnalysisUpdate,
     marker: &CandidateMarker,
     perspective: Color,
+    lang: Language,
 ) -> Option<PvPreview> {
     let candidate = update.moves.get(marker.candidate_index)?;
     let sequence = normalized_pv(candidate);
@@ -236,6 +238,7 @@ pub fn build_pv_preview(
         board.width(),
         board.height(),
         perspective,
+        lang,
     );
 
     Some(PvPreview {
@@ -481,22 +484,13 @@ fn format_pv_status(
     board_x: u8,
     board_y: u8,
     perspective: Color,
+    lang: Language,
 ) -> String {
     let anchor = engine::format_move(Move::Play(marker.point), board_x, board_y);
-    let shown = played_moves.len();
-    let steps_tag = if shown < total_pv_steps {
-        format!("Showing {shown}/{total_pv_steps} moves")
-    } else {
-        format!("{shown} moves")
-    };
-    let eval =
-        graph_view::format_eval_brief(marker.black_winrate, marker.black_score_lead, perspective);
-    let loss_tag = if marker.is_best {
-        "Best".to_string()
-    } else {
-        let formatted = format_score_loss(marker.score_loss);
-        format!("Loss {} pts", formatted.trim_start_matches('-'))
-    };
+    let steps_tag = lang.pv_steps_label(played_moves.len(), total_pv_steps);
+    let eval = lang.eval_brief_label(marker.black_winrate, marker.black_score_lead, perspective);
+    let formatted_loss = format_score_loss(marker.score_loss);
+    let loss_tag = lang.pv_loss_label(marker.is_best, formatted_loss.trim_start_matches('-'));
     let mut seq_parts: Vec<String> = played_moves
         .iter()
         .take(MAX_STATUS_PV_MOVES)
@@ -506,10 +500,7 @@ fn format_pv_status(
         seq_parts.push("…".to_string());
     }
     let seq = seq_parts.join(" ");
-    format!(
-        "PV {anchor} ({steps_tag}) · {eval} ({loss_tag}) · visits {} · {seq}",
-        marker.visits
-    )
+    lang.pv_status_line(&anchor, &steps_tag, &eval, &loss_tag, marker.visits, &seq)
 }
 
 fn side_score(black_score_lead: f64, player: Color) -> f64 {
@@ -770,7 +761,8 @@ mod tests {
         );
         let markers = collect_candidate_markers(&pos, &update);
         assert_eq!(markers.len(), 1);
-        let preview = build_pv_preview(&pos, &update, &markers[0], Color::Black).unwrap();
+        let preview =
+            build_pv_preview(&pos, &update, &markers[0], Color::Black, Language::En).unwrap();
         assert_eq!(preview.shown_steps, 3);
         assert_eq!(preview.total_pv_steps, 3);
         assert_eq!(
@@ -791,11 +783,21 @@ mod tests {
         assert!(preview.status_summary.contains("Best"));
         assert!(preview.status_summary.contains("Black score +1.2"));
 
-        let white_preview = build_pv_preview(&pos, &update, &markers[0], Color::White).unwrap();
+        let white_preview =
+            build_pv_preview(&pos, &update, &markers[0], Color::White, Language::En).unwrap();
         assert!(
             white_preview
                 .status_summary
                 .contains("White win rate 45.0% · White score -1.2 (Best)")
+        );
+
+        let ja_preview =
+            build_pv_preview(&pos, &update, &markers[0], Color::Black, Language::Ja).unwrap();
+        assert!(ja_preview.status_summary.contains("変化"));
+        assert!(
+            ja_preview
+                .status_summary
+                .contains("黒勝率 55.0% · 黒目数差 +1.2（最善）")
         );
 
         // If a captured stone is not replayed, remove the original White stone from the preview board.
@@ -811,8 +813,14 @@ mod tests {
             )],
         );
         let cap_markers = collect_candidate_markers(&pos, &capture_only);
-        let cap_preview =
-            build_pv_preview(&pos, &capture_only, &cap_markers[0], Color::Black).unwrap();
+        let cap_preview = build_pv_preview(
+            &pos,
+            &capture_only,
+            &cap_markers[0],
+            Color::Black,
+            Language::En,
+        )
+        .unwrap();
         assert_eq!(cap_preview.position.board().get(pt(0, 0)).unwrap(), None);
         assert!(!cap_preview.contains_stone(pt(0, 0)));
 
@@ -824,8 +832,14 @@ mod tests {
             vec![cand(Move::Play(pt(0, 0)), 0, 120, 0.5, 0.0, long_pv)],
         );
         let long_markers = collect_candidate_markers(&empty, &long_update);
-        let long_preview =
-            build_pv_preview(&empty, &long_update, &long_markers[0], Color::Black).unwrap();
+        let long_preview = build_pv_preview(
+            &empty,
+            &long_update,
+            &long_markers[0],
+            Color::Black,
+            Language::En,
+        )
+        .unwrap();
         assert_eq!(long_preview.shown_steps, MAX_PV_PREVIEW_STEPS);
         assert_eq!(long_preview.total_pv_steps, 18);
         assert!(long_preview.status_summary.contains("Showing 15/18 moves"));

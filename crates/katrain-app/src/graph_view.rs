@@ -1,3 +1,4 @@
+use crate::i18n::Language;
 use egui::{
     Align, Align2, Color32, CornerRadius, FontId, Frame, Layout, Margin, Painter, PointerButton,
     Pos2, Rect, RichText, Stroke, Ui, Vec2, Vec2b,
@@ -83,12 +84,13 @@ impl MoveSeverity {
         !matches!(self, Self::Normal)
     }
 
-    pub const fn label(self) -> Option<&'static str> {
+    pub(crate) const fn label(self, lang: Language) -> Option<&'static str> {
+        let s = lang.strings();
         match self {
             Self::Normal => None,
-            Self::Inaccuracy => Some("Inaccuracy"),
-            Self::Mistake => Some("Mistake"),
-            Self::Blunder => Some("Blunder"),
+            Self::Inaccuracy => Some(s.severity_inaccuracy),
+            Self::Mistake => Some(s.severity_mistake),
+            Self::Blunder => Some(s.severity_blunder),
         }
     }
 
@@ -137,31 +139,20 @@ pub fn evaluate_move_loss(
 }
 
 /// Format a move-loss summary for graph and variation-tree tooltips (normalizing `-0.0`).
-pub fn format_move_loss_summary(loss: MoveLoss) -> String {
+pub(crate) fn format_move_loss_summary(loss: MoveLoss, lang: Language) -> String {
     let score = round_tenth_non_negative(loss.score_loss);
     let wr_pct = round_tenth_non_negative(loss.winrate_loss * 100.0);
-    let wr_part = if wr_pct > 0.0 {
-        format!("Win rate -{wr_pct:.1}%")
-    } else {
-        "Win rate 0.0%".to_string()
-    };
-    match loss.severity.label() {
-        Some(tag) => format!("Loss {score:.1} pts ({wr_part} · {tag})"),
-        None => format!("Loss {score:.1} pts ({wr_part})"),
-    }
+    lang.move_loss_summary_label(score, wr_pct, loss.severity.label(lang))
 }
 
 /// Format win rate and score lead for the specified perspective (normalizing `-0.0`) for the graph, game info card, and variation-tree tooltips.
-pub fn format_eval_brief(black_winrate: f64, black_score_lead: f64, perspective: Color) -> String {
-    let view = perspective_label(perspective);
-    let win_ratio = side_winrate(black_winrate, perspective);
-    let win_pct = if win_ratio.is_finite() {
-        (win_ratio * 100.0).clamp(0.0, 100.0)
-    } else {
-        0.0
-    };
-    let display_lead = round_signed_tenth(side_score(black_score_lead, perspective));
-    format!("{view} win rate {win_pct:.1}% · {view} score {display_lead:+.1}")
+pub(crate) fn format_eval_brief(
+    black_winrate: f64,
+    black_score_lead: f64,
+    perspective: Color,
+    lang: Language,
+) -> String {
+    lang.eval_brief_label(black_winrate, black_score_lead, perspective)
 }
 
 /// Display toggles for the win-rate / score dual-line graph.
@@ -190,6 +181,7 @@ impl GraphViewState {
         id_salt: &str,
         body_height: f32,
         tree: &GameTree,
+        lang: Language,
         mut analysis_of: F,
     ) -> Option<NodeId>
     where
@@ -224,24 +216,33 @@ impl GraphViewState {
             .fold(0.0_f64, f64::max);
         let score_span = choose_score_span(max_abs_score);
 
+        let s = lang.strings();
         let mut selected = None;
         ui.horizontal(|ui| {
-            ui.strong("Evaluation Graph");
+            ui.strong(s.graph_title);
             let can_disable = self.show_winrate && self.show_score;
             series_toggle(
                 ui,
-                "Win Rate",
+                s.graph_winrate,
                 WINRATE_COLOR,
                 &mut self.show_winrate,
                 can_disable,
+                lang,
             );
-            series_toggle(ui, "Score", SCORE_COLOR, &mut self.show_score, can_disable);
-            perspective_toggle(ui, &mut self.perspective);
+            series_toggle(
+                ui,
+                s.graph_score,
+                SCORE_COLOR,
+                &mut self.show_score,
+                can_disable,
+                lang,
+            );
+            perspective_toggle(ui, &mut self.perspective, lang);
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let next_hint = next_flagged.and_then(|step| samples.get(step)).map_or_else(
-                    || "No inaccuracy or worse ahead (>= 2.2 pts)".to_string(),
-                    |sample| format!("Jump to next flagged move: {}", sample.depth),
+                    || lang.graph_no_flagged_ahead().to_string(),
+                    |sample| lang.graph_jump_next_flagged(sample.depth),
                 );
                 if ui
                     .add_enabled(next_flagged.is_some(), egui::Button::new("›").small())
@@ -255,8 +256,8 @@ impl GraphViewState {
                 }
 
                 let prev_hint = prev_flagged.and_then(|step| samples.get(step)).map_or_else(
-                    || "No inaccuracy or worse behind (>= 2.2 pts)".to_string(),
-                    |sample| format!("Jump to previous flagged move: {}", sample.depth),
+                    || lang.graph_no_flagged_behind().to_string(),
+                    |sample| lang.graph_jump_prev_flagged(sample.depth),
                 );
                 if ui
                     .add_enabled(prev_flagged.is_some(), egui::Button::new("‹").small())
@@ -271,11 +272,10 @@ impl GraphViewState {
 
                 if !flagged_steps.is_empty() {
                     ui.colored_label(COLOR_MISTAKE, format!("● {}", flagged_steps.len()))
-                        .on_hover_text("Number of inaccuracies, mistakes, and blunders with >= 2.2 points lost on the current line");
+                        .on_hover_text(lang.graph_flagged_count_tooltip());
                 }
             });
         });
-
         ui.add_space(4.0_f32);
 
         let perspective = self.perspective;
@@ -408,7 +408,7 @@ impl GraphViewState {
                         let Some(sample) = samples_ref.get(step) else {
                             return String::new();
                         };
-                        format_sample_tooltip(sample, board_x, board_y, perspective)
+                        format_sample_tooltip(sample, board_x, board_y, perspective, lang)
                     })
                     .show(ui, |plot_ui| {
                         plot_ui.set_plot_bounds(bounds);
@@ -592,16 +592,25 @@ impl GraphViewState {
                         .transform
                         .position_from_point(&PlotPoint::new(max_x, 0.0));
                     let data_rect = Rect::from_two_pos(top_left, bottom_right);
-                    ui.painter_at(data_rect).text(
-                        data_rect.center(),
-                        Align2::CENTER_CENTER,
-                        format!(
-                            "Enable analysis to display {}'s win-rate and score curves",
-                            perspective_label(perspective)
-                        ),
-                        FontId::proportional(11.0_f32),
-                        Color32::from_rgba_unmultiplied(156, 163, 175, 190),
-                    );
+                    let clip_rect = ui.clip_rect().intersect(data_rect);
+                    let wrap_width = data_rect.width() - 12.0_f32;
+                    if clip_rect.width() > 0.0_f32
+                        && clip_rect.height() > 0.0_f32
+                        && wrap_width > 16.0_f32
+                    {
+                        let hint_color = Color32::from_rgba_unmultiplied(156, 163, 175, 190);
+                        let mut job = egui::text::LayoutJob::simple(
+                            lang.graph_empty_hint(perspective),
+                            FontId::proportional(11.0_f32),
+                            hint_color,
+                            wrap_width,
+                        );
+                        job.halign = Align::Center;
+                        let painter = ui.painter_at(clip_rect);
+                        let galley = painter.layout_job(job);
+                        let text_pos = data_rect.center() - galley.rect.center().to_vec2();
+                        painter.galley(text_pos, galley, hint_color);
+                    }
                 }
 
                 if plot_response.inner.is_some() {
@@ -1007,7 +1016,14 @@ fn next_flagged_step(flagged: &[usize], current_step: usize) -> Option<usize> {
     flagged.iter().copied().find(|&step| step > current_step)
 }
 
-fn series_toggle(ui: &mut Ui, label: &str, color: Color32, active: &mut bool, can_disable: bool) {
+fn series_toggle(
+    ui: &mut Ui,
+    label: &str,
+    color: Color32,
+    active: &mut bool,
+    can_disable: bool,
+    lang: Language,
+) {
     let (text_color, fill, stroke_color) = if *active {
         (
             color,
@@ -1024,35 +1040,27 @@ fn series_toggle(ui: &mut Ui, label: &str, color: Color32, active: &mut bool, ca
     let button = egui::Button::new(RichText::new(label).color(text_color).small())
         .fill(fill)
         .stroke(Stroke::new(1.0_f32, stroke_color));
-    let hint = if *active && !can_disable {
-        "At least one curve must remain enabled"
-    } else if *active {
-        "Click to hide this curve"
-    } else {
-        "Click to show this curve"
-    };
+    let hint = lang.graph_series_toggle_tooltip(*active, can_disable);
     if ui.add(button).on_hover_text(hint).clicked() && (!*active || can_disable) {
         *active = !*active;
     }
 }
 
-fn perspective_toggle(ui: &mut Ui, perspective: &mut Color) {
-    let (label, text_color, fill, stroke_color, hint) = match *perspective {
+fn perspective_toggle(ui: &mut Ui, perspective: &mut Color, lang: Language) {
+    let (text_color, fill, stroke_color) = match *perspective {
         Color::Black => (
-            "● Black",
             Color32::from_rgb(241, 245, 249),
             Color32::from_rgb(32, 36, 44),
             Color32::from_rgb(138, 146, 160),
-            "Current: Black's perspective (above the midpoint favors Black); click to switch to White's perspective",
         ),
         Color::White => (
-            "○ White",
             Color32::from_rgb(244, 243, 239),
             Color32::from_rgba_unmultiplied(236, 234, 228, 38),
             Color32::from_rgb(220, 217, 210),
-            "Current: White's perspective (above the midpoint favors White); click to switch to Black's perspective",
         ),
     };
+    let label = lang.graph_perspective_button(*perspective);
+    let hint = lang.graph_perspective_tooltip(*perspective);
     let button = egui::Button::new(RichText::new(label).color(text_color).small())
         .fill(fill)
         .stroke(Stroke::new(1.0_f32, stroke_color));
@@ -1064,63 +1072,47 @@ fn perspective_toggle(ui: &mut Ui, perspective: &mut Color) {
     }
 }
 
-const fn perspective_label(color: Color) -> &'static str {
-    match color {
-        Color::Black => "Black",
-        Color::White => "White",
-    }
-}
-
-fn round_signed_tenth(value: f64) -> f64 {
-    if !value.is_finite() {
-        return 0.0;
-    }
-    let rounded = (value * 10.0).round() / 10.0;
-    if rounded.abs() < 0.05 { 0.0 } else { rounded }
-}
-
 fn format_sample_tooltip(
     sample: &LineSample,
     board_x: u8,
     board_y: u8,
     perspective: Color,
+    lang: Language,
 ) -> String {
     let header = if sample.is_root {
-        "Root (start)".to_string()
+        lang.node_root_header().to_string()
     } else if let Some((color, mv)) = sample.play {
-        let side = perspective_label(color);
         let coord = match mv {
-            Move::Pass => "Pass".to_string(),
+            Move::Pass => lang.strings().pass.to_string(),
             Move::Play(point) => point
                 .to_gtp(board_x, board_y)
                 .unwrap_or_else(|_| format!("({}, {})", point.x, point.y)),
         };
-        format!("Move {} · {side} {coord}", sample.depth)
+        lang.node_move_header(sample.depth, color, &coord)
     } else {
-        format!("Node {} · setup / empty node", sample.depth)
+        lang.node_setup_header(sample.depth)
     };
 
     let mut lines = vec![header];
     match (sample.black_winrate, sample.black_score_lead) {
         (Some(wr), Some(lead)) => {
-            let eval = format_eval_brief(wr, lead, perspective);
-            let phase = if sample.is_during_search {
-                " · searching"
-            } else {
-                ""
-            };
-            lines.push(format!("{eval} · visits {}{phase}", sample.visits));
+            lines.push(lang.eval_visits_line(
+                wr,
+                lead,
+                perspective,
+                sample.visits,
+                sample.is_during_search,
+            ));
         }
         _ => {
-            lines.push("Not analyzed (click to navigate)".to_string());
+            lines.push(lang.graph_unanalyzed_tooltip().to_string());
         }
     }
     if let Some(loss) = sample.move_loss {
-        lines.push(format_move_loss_summary(loss));
+        lines.push(format_move_loss_summary(loss, lang));
     }
     lines.join("\n")
 }
-
 fn side_score(black_score_lead: f64, color: Color) -> f64 {
     match color {
         Color::Black => black_score_lead,
@@ -1316,7 +1308,7 @@ mod tests {
             severity: MoveSeverity::Normal,
         };
         assert_eq!(
-            format_move_loss_summary(mild),
+            format_move_loss_summary(mild, Language::En),
             "Loss 0.0 pts (Win rate 0.0%)"
         );
 
@@ -1326,8 +1318,12 @@ mod tests {
             severity: MoveSeverity::Blunder,
         };
         assert_eq!(
-            format_move_loss_summary(blunder),
+            format_move_loss_summary(blunder, Language::En),
             "Loss 5.4 pts (Win rate -16.8% · Blunder)"
+        );
+        assert_eq!(
+            format_move_loss_summary(blunder, Language::Ja),
+            "損失 5.4目（勝率 -16.8% · 悪手）"
         );
     }
 
@@ -1345,13 +1341,17 @@ mod tests {
             is_during_search: false,
             move_loss: None,
         };
-        let black_tip = format_sample_tooltip(&sample, 19, 19, Color::Black);
+        let black_tip = format_sample_tooltip(&sample, 19, 19, Color::Black, Language::En);
         assert!(black_tip.contains("Black win rate 62.5% · Black score +2.4 · visits 300"));
 
-        let white_tip = format_sample_tooltip(&sample, 19, 19, Color::White);
+        let white_tip = format_sample_tooltip(&sample, 19, 19, Color::White, Language::En);
         assert!(white_tip.contains("White win rate 37.5% · White score -2.4 · visits 300"));
 
-        assert!(round_signed_tenth(side_score(0.0, Color::White)).is_sign_positive());
-        assert_eq!(format!("{:+.1}", round_signed_tenth(-0.04)), "+0.0");
+        let zh_tip = format_sample_tooltip(&sample, 19, 19, Color::Black, Language::ZhCn);
+        assert!(zh_tip.contains("第 1 手 · 黑 Q16"));
+        assert!(zh_tip.contains("黑方胜率 62.5% · 黑方目差 +2.4 · 访问 300"));
+
+        assert!(format_eval_brief(0.5, 0.0, Color::White, Language::En).contains("score +0.0"));
+        assert!(format_eval_brief(0.5, -0.04, Color::Black, Language::En).contains("score +0.0"));
     }
 }
